@@ -36,7 +36,11 @@ import sys
 args = sys.argv[1:]
 out = Path(args[args.index('--output') + 1])
 out.mkdir(parents=True, exist_ok=True)
-(out / 'invocation.json').write_text(json.dumps(args))
+(out / 'invocation.json').write_text(json.dumps({
+    'args': args,
+    'runtime_use_local': os.environ.get('NUX_RUNTIME_USE_LOCAL'),
+    'machine_use_local': os.environ.get('NUX_MACHINE_USE_LOCAL'),
+}))
 import subprocess
 revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
 sdk = 'ios' if '--configuration' in args else 'android'
@@ -61,13 +65,17 @@ if sdk == 'ios':
         return subprocess.check_output(['git', *arguments], cwd=cwd, text=True, stderr=subprocess.DEVNULL)
 
     def test_clean_source_and_maven_products_belong_to_downstream(self):
-        prepare(self.root, ['android'])
+        with patch.dict(os.environ, {'NUX_RUNTIME_USE_LOCAL': '1', 'NUX_MACHINE_USE_LOCAL': '1'}):
+            prepare(self.root, ['android'])
         source = self.root / '.native/android'
         self.assertEqual(self.git('rev-parse', 'HEAD', cwd=source).strip(), self.revision)
         output = self.root / '.native/artifacts/android'
-        args = json.loads((output / 'invocation.json').read_text())
+        invocation = json.loads((output / 'invocation.json').read_text())
+        args = invocation['args']
         self.assertIn('0.2.0-' + self.revision, args)
         self.assertIn(str(output), args)
+        self.assertEqual(invocation['runtime_use_local'], '0')
+        self.assertEqual(invocation['machine_use_local'], '0')
         self.assertFalse((self.upstream / '.native').exists())
 
     def test_modified_native_source_is_preserved(self):

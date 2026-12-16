@@ -24,7 +24,7 @@ final class NuxiePurchaseDelegateBridge: NuxiePurchaseDelegate, @unchecked Senda
       "requestId": requestId,
       "product": [
         "platform": "ios", "productId": product.productId, "storeProductId": product.storeProductId,
-        "placementId": product.placementId, "displayName": product.name, "displayPrice": product.price,
+        "placementId": nuxieNullable(product.placementId), "displayName": product.name, "displayPrice": product.price,
         "description": product.description, "productType": product.productType.rawValue,
         "period": nuxieNullable(product.period?.rawValue), "periodCount": nuxieNullable(product.periodCount),
         "eligibilityJws": nuxieNullable(product.introductoryOfferEligibilityJWS), "billingPlan": product.billingPlan.rawValue,

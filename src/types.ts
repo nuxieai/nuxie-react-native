@@ -4,10 +4,18 @@ export type JsonObject = { readonly [key: string]: JsonValue };
 export type Unsubscribe = () => void;
 export type FeatureState = 'unknown' | 'reconciling' | 'ready';
 export interface FeatureAccess {
+  readonly featureId: string;
   readonly allowed: boolean;
+  readonly isMetered: boolean;
   readonly unlimited: boolean;
   readonly balance: number | null;
-  readonly type: 'boolean' | 'metered' | 'creditSystem';
+  readonly endsAtMs: number | null;
+  readonly staleAtMs: number | null;
+}
+export interface FeatureChange {
+  readonly featureId: string;
+  readonly oldValue: FeatureAccess | null;
+  readonly newValue: FeatureAccess;
 }
 export interface FeatureSnapshot {
   readonly state: FeatureState;
@@ -55,35 +63,31 @@ export interface NuxieConfiguration {
   readonly apiKeys: { readonly ios: string; readonly android: string };
   readonly environment?: 'production' | 'development';
   readonly logLevel?: 'verbose' | 'debug' | 'info' | 'warning' | 'error' | 'none';
-  readonly localeIdentifier?: string | null;
+  readonly experiencesEnabled?: boolean;
+  readonly redactSensitiveData?: boolean;
+  readonly testStoreEnabled?: boolean;
   readonly billing?: { readonly mode: 'native'; readonly handling?: 'full' | 'observer' }
     | { readonly mode: 'external'; readonly controller: PurchaseController };
 }
 export interface IdentifyOptions { readonly properties?: JsonObject; readonly propertiesSetOnce?: JsonObject }
 export interface FeatureCheckOptions {
   readonly requiredBalance?: number;
-  readonly entityId?: string;
-  readonly policy?: 'cacheFirst' | 'remote';
+  readonly refresh?: boolean;
 }
-export interface ConsumeFeatureOptions { readonly quantity: number; readonly operationId: string; readonly entityId?: string }
-export interface FeatureConsumption {
-  readonly accepted: boolean;
-  readonly operationId: string;
-  readonly quantity: number;
-  readonly code: string;
-  readonly idempotentReplay: boolean;
-  readonly balance: number | null;
+export interface SpendFeatureOptions { readonly amount?: number; readonly operation?: string }
+export interface SpendResult {
+  readonly featureId: string;
+  readonly operation: string;
+  readonly amount: number;
+  readonly spent: boolean;
+  readonly reason: string | null;
+  readonly balance: number;
   readonly unlimited: boolean;
-  readonly active: boolean;
-}
-export interface NuxieActivity {
-  readonly schemaVersion: number; readonly id: string; readonly timestampMs: number;
-  readonly receivedAtMs: number; readonly name: string; readonly properties: JsonObject;
 }
 export interface AppAction {
   readonly name: string;
   readonly payload: JsonObject | null;
-  readonly experience: { readonly experienceId: string; readonly experienceVersion: string | null; readonly journeyId: string | null };
+  readonly experience: { readonly experienceId: string; readonly experienceVersion: string | null };
 }
 export interface NuxieClient {
   configure(configuration: NuxieConfiguration): Promise<void>;
@@ -92,17 +96,18 @@ export interface NuxieClient {
   getFeatures(): FeatureSnapshot;
   subscribeFeatures(listener: () => void): Unsubscribe;
   identify(customerId: string, options?: IdentifyOptions): Promise<void>;
-  reset(options?: { keepAnonymousId?: boolean }): Promise<void>;
+  reset(): Promise<void>;
   getDistinctId(): Promise<string>;
   getAnonymousId(): Promise<string>;
   getIsIdentified(): Promise<boolean>;
-  setLocaleIdentifier(locale: string | null): Promise<void>;
   trigger(event: string, properties?: JsonObject): Promise<void>;
   dismiss(): Promise<void>;
+  navigate(url: string): Promise<boolean>;
   hasFeature(featureId: string, options?: FeatureCheckOptions): Promise<FeatureAccess>;
-  consumeFeature(featureId: string, options: ConsumeFeatureOptions): Promise<FeatureConsumption>;
+  spendFeature(featureId: string, options?: SpendFeatureOptions): Promise<SpendResult>;
+  refreshFeatures(): Promise<Readonly<Record<string, FeatureAccess>>>;
   restorePurchases(): Promise<RestoreResult>;
-  onActivity(listener: (activity: NuxieActivity) => void): Unsubscribe;
+  onFeatureChange(listener: (change: FeatureChange) => void): Unsubscribe;
   onAppAction(listener: (action: AppAction) => void): Unsubscribe;
   onError(listener: (error: Error) => void): Unsubscribe;
   shutdown(): Promise<void>;

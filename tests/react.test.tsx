@@ -2,9 +2,9 @@ import { expect, test } from 'bun:test';
 import React, { StrictMode } from 'react';
 import { act, create } from 'react-test-renderer';
 import type { ReactTestRenderer } from 'react-test-renderer';
-import { NuxieProvider, useFeature, useNuxieActivity } from '../src/react-context';
+import { NuxieProvider, useFeature, useNuxieFeatureChange } from '../src/react-context';
 import { createClient } from '../src/client';
-import { config, empty, fixture } from './native-fixture';
+import { config, empty, fixture, meter } from './native-fixture';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 test('Strict Mode setup and unmount leave native session and purchase ownership intact', async () => {
@@ -23,10 +23,10 @@ test('Feature selector does not fetch or rerender for unrelated native access ch
   function Selected() { renders++; const selected = useFeature('a'); return <>{selected.state}</>; }
   let tree!: ReactTestRenderer;
   await act(async () => { tree = create(<NuxieProvider client={client}><Selected /></NuxieProvider>); });
-  const meter = { allowed: true, balance: 1, unlimited: false, type: 'metered' } as const;
-  await act(async () => native.snapshot({ ...empty, revision: '1', state: 'ready', all: { a: meter } }));
+  const aMeter = meter('a'), bMeter = meter('b');
+  await act(async () => native.snapshot({ ...empty, revision: '1', state: 'ready', all: { a: aMeter } }));
   const before = renders;
-  await act(async () => native.snapshot({ ...empty, revision: '2', state: 'ready', all: { a: meter, b: meter } }));
+  await act(async () => native.snapshot({ ...empty, revision: '2', state: 'ready', all: { a: aMeter, b: bMeter } }));
   expect(renders).toBe(before);
   expect(native.calls.filter(c => c.method === 'hasFeature')).toHaveLength(0);
   await act(async () => tree.unmount());
@@ -35,12 +35,12 @@ test('Feature selector does not fetch or rerender for unrelated native access ch
 test('event hooks use the latest callback and unsubscribe on unmount', async () => {
   const native = fixture(), client = createClient(async () => ({ module: native.module, platform: 'ios' }));
   await client.configure(config); const values: string[] = [];
-  function Events({ label }: { label: string }) { useNuxieActivity(() => values.push(label)); return null; }
+  function Events({ label }: { label: string }) { useNuxieFeatureChange(() => values.push(label)); return null; }
   let tree!: ReactTestRenderer;
   await act(async () => { tree = create(<NuxieProvider client={client}><Events label="old" /></NuxieProvider>); });
   await act(async () => tree.update(<NuxieProvider client={client}><Events label="new" /></NuxieProvider>));
-  const event = { schemaVersion: 1, id: 'id', name: '$experience_shown', timestampMs: 0, receivedAtMs: 0, properties: {} };
-  native.emit('activity', event);
-  await act(async () => tree.unmount()); native.emit('activity', event);
+  const change = { featureId: 'premium', oldValue: null, newValue: meter('premium') };
+  native.emit('featureChange', change);
+  await act(async () => tree.unmount()); native.emit('featureChange', change);
   expect(values).toEqual(['new']);
 });

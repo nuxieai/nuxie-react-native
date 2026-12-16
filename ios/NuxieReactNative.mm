@@ -27,14 +27,11 @@ RCT_EXPORT_MODULE(Nuxie)
 - (void)identify:(NSString *)session customerId:(NSString *)customerId properties:(NSString *)properties resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_nuxieBridge invoke:@"identify" arguments:@{@"session": session ?: [NSNull null], @"customerId": customerId ?: [NSNull null], @"properties": properties ?: [NSNull null]} resolve:resolve reject:reject];
 }
-- (void)reset:(NSString *)session keepAnonymousId:(BOOL)keepAnonymousId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
-  [_nuxieBridge invoke:@"reset" arguments:@{@"session": session ?: [NSNull null], @"keepAnonymousId": @(keepAnonymousId)} resolve:resolve reject:reject];
+- (void)reset:(NSString *)session resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"reset" arguments:@{@"session": session ?: [NSNull null]} resolve:resolve reject:reject];
 }
 - (void)getIdentity:(NSString *)session resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_nuxieBridge invoke:@"getIdentity" arguments:@{@"session": session ?: [NSNull null]} resolve:resolve reject:reject];
-}
-- (void)setLocaleIdentifier:(NSString *)session locale:(NSString *)locale resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
-  [_nuxieBridge invoke:@"setLocaleIdentifier" arguments:@{@"session": session ?: [NSNull null], @"locale": locale ?: [NSNull null]} resolve:resolve reject:reject];
 }
 - (void)trigger:(NSString *)session event:(NSString *)event properties:(NSString *)properties resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_nuxieBridge invoke:@"trigger" arguments:@{@"session": session ?: [NSNull null], @"event": event ?: [NSNull null], @"properties": properties ?: [NSNull null]} resolve:resolve reject:reject];
@@ -42,11 +39,17 @@ RCT_EXPORT_MODULE(Nuxie)
 - (void)dismiss:(NSString *)session resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_nuxieBridge invoke:@"dismiss" arguments:@{@"session": session ?: [NSNull null]} resolve:resolve reject:reject];
 }
+- (void)navigate:(NSString *)session url:(NSString *)url resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"navigate" arguments:@{@"session": session ?: [NSNull null], @"url": url ?: [NSNull null]} resolve:resolve reject:reject];
+}
 - (void)hasFeature:(NSString *)session featureId:(NSString *)featureId options:(NSString *)options resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_nuxieBridge invoke:@"hasFeature" arguments:@{@"session": session ?: [NSNull null], @"featureId": featureId ?: [NSNull null], @"options": options ?: [NSNull null]} resolve:resolve reject:reject];
 }
-- (void)consumeFeature:(NSString *)session featureId:(NSString *)featureId options:(NSString *)options resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
-  [_nuxieBridge invoke:@"consumeFeature" arguments:@{@"session": session ?: [NSNull null], @"featureId": featureId ?: [NSNull null], @"options": options ?: [NSNull null]} resolve:resolve reject:reject];
+- (void)spendFeature:(NSString *)session featureId:(NSString *)featureId options:(NSString *)options resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"spendFeature" arguments:@{@"session": session ?: [NSNull null], @"featureId": featureId ?: [NSNull null], @"options": options ?: [NSNull null]} resolve:resolve reject:reject];
+}
+- (void)refreshFeatures:(NSString *)session resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"refreshFeatures" arguments:@{@"session": session ?: [NSNull null]} resolve:resolve reject:reject];
 }
 - (void)restorePurchases:(NSString *)session resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_nuxieBridge invoke:@"restorePurchases" arguments:@{@"session": session ?: [NSNull null]} resolve:resolve reject:reject];

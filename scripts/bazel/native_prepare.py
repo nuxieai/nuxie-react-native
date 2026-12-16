@@ -142,6 +142,8 @@ def prepare(root, sdks, configuration='Debug', android_output=None):
                 verify(source, sdk, pins[sdk], approval)
                 command[1:1] = ['-I', '-B']
             environment = dict(os.environ)
+            environment['NUX_RUNTIME_USE_LOCAL'] = '0'
+            environment['NUX_MACHINE_USE_LOCAL'] = '0'
             if approval is not None:
                 environment['PYTHONDONTWRITEBYTECODE'] = '1'
             subprocess.run(command, cwd=source, env=environment, check=True)

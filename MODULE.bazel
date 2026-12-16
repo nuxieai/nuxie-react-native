@@ -40,6 +40,26 @@ native_dependencies = use_repo_rule("//scripts/bazel:native-dependencies.bzl", "
 native_dependencies(name = "nuxie_codegen_dependencies", lock = "//:pnpm-lock.yaml")
 maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
 maven.install(
+    name = "rules_android_maven",
+    aar_import_bzl_label = "@rules_android//rules:rules.bzl",
+    known_contributing_modules = ["nuxie_react_native", "rules_android"],
+    repositories = [
+        "https://maven.google.com",
+        "https://maven-central.storage-download.googleapis.com/maven2",
+    ],
+    use_starlark_android_rules = True,
+)
+maven.install(
+    name = "android_ide_common_30_1_3",
+    aar_import_bzl_label = "@rules_android//rules:rules.bzl",
+    known_contributing_modules = ["nuxie_react_native", "rules_android"],
+    repositories = [
+        "https://maven.google.com",
+        "https://maven-central.storage-download.googleapis.com/maven2",
+    ],
+    use_starlark_android_rules = True,
+)
+maven.install(
     name = "rn_maven",
     # React and AndroidX publish Gradle module constraints. Resolve the locked
     # graph with the same metadata policy as the owning Android application.

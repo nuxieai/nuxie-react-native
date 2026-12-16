@@ -1,8 +1,10 @@
 import type { NativeBinding } from './native-module';
 import { NuxieError, asError } from './errors';
-import type { AppAction, FeatureAccess, FeatureSnapshot, NuxieActivity, NuxieClient, NuxieConfiguration, NuxieStatus, PurchaseController, Unsubscribe } from './types';
+import type { AppAction, FeatureAccess, FeatureChange, FeatureSnapshot, NuxieClient, NuxieConfiguration, NuxieStatus, PurchaseController, Unsubscribe } from './types';
 import * as wire from './wire';
 
+const BRIDGE_CONTRACT = 2;
+const WRAPPER_VERSION = '0.11.0';
 const EMPTY = wire.frozen<FeatureSnapshot>({ state: 'unknown', all: {}, revision: '0', identityGeneration: '0' });
 const UNCONFIGURED = Object.freeze({ state: 'unconfigured' } as const);
 
@@ -20,7 +22,7 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
   let epoch = 0;
   let identityEpoch = 0;
   const statuses = new Set<() => void>(), snapshots = new Set<() => void>();
-  const activities = new Set<(value: NuxieActivity) => void>(), actions = new Set<(value: AppAction) => void>();
+  const featureChanges = new Set<(value: FeatureChange) => void>(), actions = new Set<(value: AppAction) => void>();
   const errors = new Set<(value: Error) => void>();
   const commerceRequests = new Set<string>();
   function report(error: unknown) { for (const listener of errors) { try { listener(asError(error)); } catch { /* Error reporting must not recurse. */ } } }
@@ -71,7 +73,7 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
       if (event.session !== expectedSession || session !== expectedSession) return;
       switch (event.name) {
         case 'features': publish(wire.snapshot(event.payload)); break;
-        case 'activity': notify(activities, wire.activity(event.payload)); break;
+        case 'featureChange': notify(featureChanges, wire.featureChange(event.payload)); break;
         case 'appAction': notify(actions, wire.action(event.payload)); break;
         case 'purchase': case 'restore': void commerce(event.name, wire.object(event.payload), expectedSession).catch(report); break;
         default: wire.invalid('Unknown native event');
@@ -111,12 +113,12 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
             const attachedSession = session;
             detach = binding.module.onEvent(raw => receive(raw, attachedSession)).remove;
             const { apiKeys, ...options } = normalized;
-            const response = wire.parse(await binding.module.configure(wire.json({ ...options, contract: 1, session,
+            const response = wire.parse(await binding.module.configure(wire.json({ ...options, contract: BRIDGE_CONTRACT, session,
               apiKey: apiKeys[binding.platform] })));
             if (current !== epoch) throw new NuxieError('staleOperation', 'Configuration session was replaced');
-            if (response.contract !== 1 || response.session !== session) throw new NuxieError('incompatibleBridge', 'Nuxie JavaScript and native module differ. Rebuild the native app.');
+            if (response.contract !== BRIDGE_CONTRACT || response.session !== session) throw new NuxieError('incompatibleBridge', 'Nuxie JavaScript and native module differ. Rebuild the native app.');
             publish(wire.snapshot(response.snapshot));
-            setStatus({ state: 'configured', versions: Object.freeze({ wrapper: '1.0.0', native: wire.string(response.nativeVersion), contract: 1 }) });
+            setStatus({ state: 'configured', versions: Object.freeze({ wrapper: WRAPPER_VERSION, native: wire.string(response.nativeVersion), contract: BRIDGE_CONTRACT }) });
           } catch (error) {
             detach?.(); detach = undefined;
             session = undefined; configurationKey = undefined; controller = undefined;
@@ -138,32 +140,35 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
       ++identityEpoch;
       await invoke(c => c.module.identify(c.session, customerId, properties));
     },
-    async reset(options = {}) { ++identityEpoch; await invoke(c => c.module.reset(c.session, options.keepAnonymousId ?? false)); },
+    async reset() { ++identityEpoch; await invoke(c => c.module.reset(c.session)); },
     getDistinctId: () => invoke(async c => wire.string(wire.parse(await c.module.getIdentity(c.session)).distinctId), true),
     getAnonymousId: () => invoke(async c => wire.string(wire.parse(await c.module.getIdentity(c.session)).anonymousId), true),
     getIsIdentified: () => invoke(async c => wire.bool(wire.parse(await c.module.getIdentity(c.session)).isIdentified), true),
-    async setLocaleIdentifier(locale) { if (locale !== null) wire.text(locale, 'locale'); await invoke(c => c.module.setLocaleIdentifier(c.session, locale)); },
     async trigger(event, properties = {}) { wire.text(event, 'event'); const payload = wire.json(properties); await invoke(c => c.module.trigger(c.session, event, payload)); },
     dismiss: () => invoke(c => c.module.dismiss(c.session)),
+    async navigate(url) { wire.text(url, 'url'); return invoke(async c => wire.bool(await c.module.navigate(c.session, url))); },
     async hasFeature(featureId, options = {}) {
       wire.text(featureId, 'featureId'); wire.positive(options.requiredBalance ?? 1);
-      if (options.entityId !== undefined) wire.text(options.entityId, 'entityId');
-      if (options.policy !== undefined && options.policy !== 'remote' && options.policy !== 'cacheFirst') throw new NuxieError('invalidArgument', 'Unknown Feature query policy');
+      if (options.refresh !== undefined && typeof options.refresh !== 'boolean') throw new NuxieError('invalidArgument', 'refresh must be a boolean');
       return invoke(async c => wire.access(wire.parse(await c.module.hasFeature(c.session, featureId, wire.json(options)))), true);
     },
-    async consumeFeature(featureId, options) {
-      wire.text(featureId, 'featureId'); wire.text(options.operationId, 'operationId'); wire.positive(options.quantity);
-      if (options.entityId !== undefined) wire.text(options.entityId, 'entityId');
+    async spendFeature(featureId, options = {}) {
+      wire.text(featureId, 'featureId');
+      const amount = options.amount ?? 1;
+      wire.positive(amount);
+      if (options.operation !== undefined) wire.text(options.operation, 'operation');
+      const payload = options.operation === undefined ? { amount } : { amount, operation: options.operation };
       return invoke(async c => {
-        const v = wire.parse(await c.module.consumeFeature(c.session, featureId, wire.json(options)));
-        const result = { accepted: wire.bool(v.accepted), operationId: wire.string(v.operationId),
-          quantity: wire.number(v.quantity), code: wire.string(v.code), idempotentReplay: wire.bool(v.idempotentReplay), balance: wire.nullable(v.balance, wire.number), unlimited: wire.bool(v.unlimited), active: wire.bool(v.active) };
-        if (result.operationId !== options.operationId || result.quantity !== options.quantity) wire.invalid('Consumption receipt does not match the command');
-        return wire.frozen(result);
+        const result = wire.spend(wire.parse(await c.module.spendFeature(c.session, featureId, wire.json(payload))));
+        if (result.featureId !== featureId || result.amount !== amount || (options.operation !== undefined && result.operation !== options.operation)) {
+          wire.invalid('Spend receipt does not match the command');
+        }
+        return result;
       }, true);
     },
+    refreshFeatures: () => invoke(async c => wire.featureMap(wire.parse(await c.module.refreshFeatures(c.session))), true),
     restorePurchases: () => invoke(async c => wire.restore(wire.parse(await c.module.restorePurchases(c.session))), true),
-    onActivity: listener => subscribe(activities, listener),
+    onFeatureChange: listener => subscribe(featureChanges, listener),
     onAppAction: listener => subscribe(actions, listener),
     onError: listener => subscribe(errors, listener),
     shutdown() {
@@ -184,15 +189,23 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
   };
   return Object.freeze(client);
 }
-function sameAccess(a: FeatureAccess, b: FeatureAccess) { return a.allowed === b.allowed && a.unlimited === b.unlimited && a.balance === b.balance && a.type === b.type; }
+function sameAccess(a: FeatureAccess, b: FeatureAccess) {
+  return a.featureId === b.featureId && a.allowed === b.allowed && a.isMetered === b.isMetered &&
+    a.unlimited === b.unlimited && a.balance === b.balance && a.endsAtMs === b.endsAtMs && a.staleAtMs === b.staleAtMs;
+}
 function normalize(config: NuxieConfiguration) {
   const environment = config.environment ?? 'production', logLevel = config.logLevel ?? 'warning';
   if (!['production', 'development'].includes(environment) || !['verbose', 'debug', 'info', 'warning', 'error', 'none'].includes(logLevel)) throw new NuxieError('invalidArgument', 'Invalid environment or log level');
   if (config.billing && !['native', 'external'].includes(config.billing.mode)) throw new NuxieError('invalidArgument', 'Invalid billing mode');
   if (config.billing?.mode === 'external' && (typeof config.billing.controller?.purchase !== 'function' || typeof config.billing.controller?.restorePurchases !== 'function')) throw new NuxieError('invalidArgument', 'External billing requires purchase and restorePurchases functions');
   if (config.billing?.mode === 'native' && config.billing.handling !== undefined && !['full', 'observer'].includes(config.billing.handling)) throw new NuxieError('invalidArgument', 'Unknown native purchase handling mode');
-  if (config.localeIdentifier != null) wire.text(config.localeIdentifier, 'localeIdentifier');
+  const experiencesEnabled = config.experiencesEnabled ?? true;
+  const redactSensitiveData = config.redactSensitiveData ?? true;
+  const testStoreEnabled = config.testStoreEnabled ?? false;
+  if (typeof experiencesEnabled !== 'boolean' || typeof redactSensitiveData !== 'boolean' || typeof testStoreEnabled !== 'boolean') {
+    throw new NuxieError('invalidArgument', 'Boolean configuration options must be booleans');
+  }
   return { apiKeys: { ios: wire.text(config.apiKeys.ios, 'iOS API key'), android: wire.text(config.apiKeys.android, 'Android API key') },
-    environment, logLevel, localeIdentifier: config.localeIdentifier ?? null,
+    environment, logLevel, experiencesEnabled, redactSensitiveData, testStoreEnabled,
     purchaseHandlingMode: config.billing?.mode === 'native' ? config.billing.handling ?? 'full' : 'full', externalBilling: config.billing?.mode === 'external' };
 }

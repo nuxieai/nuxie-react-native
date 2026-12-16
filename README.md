@@ -36,7 +36,7 @@ The initial host matrix is **React Native 0.87.1** and **Expo 57 / React Native 
 ### Expo
 
 ```sh
-npx expo install @nuxie/react-native@^1.0.0 expo-dev-client
+npx expo install @nuxie/react-native@^0.11.0 expo-dev-client
 npx expo run:ios
 npx expo run:android
 ```
@@ -46,7 +46,7 @@ Use a development build instead of Expo Go. Nuxie autolinks during prebuild. It 
 ### Bare React Native
 
 ```sh
-npm install @nuxie/react-native@^1.0.0
+npm install @nuxie/react-native@^0.11.0
 cd ios
 bundle exec pod install
 ```
@@ -79,7 +79,7 @@ export function App() {
 
 For Expo Router, wrap your `<Stack />` or `<Slot />` in `app/_layout.tsx`. Setup is asynchronous: the provider renders children immediately, and `useNuxieStatus()` reports `unconfigured`, `configuring`, `configured`, or `failed`.
 
-The defaults are production, warning logging, the device locale, and native purchase handling. Use `environment: 'development'` with development platform keys.
+The defaults are production, warning logging, experiences enabled, sensitive data redaction enabled, and native purchase handling. Use `environment: 'development'` with development platform keys. Set `experiencesEnabled: false` to disable Experience presentation while keeping Feature gating, events, and billing.
 
 Prefer one stable configuration object. Equivalent concurrent calls share setup; different keys, options, or an external controller require explicit shutdown first. Unmounting a provider removes its observers. It does not shut down Nuxie, reset identity, or interrupt a purchase.
 
@@ -103,7 +103,7 @@ const snapshot = useFeatures();
 const status = useNuxieStatus();
 ```
 
-A Feature selection contains `state` and `access`. Access contains `allowed`, `unlimited`, `balance`, and `type` (`boolean`, `metered`, or `creditSystem`).
+A Feature selection contains `state` and `access`. Access contains `featureId`, `allowed`, `isMetered`, `unlimited`, `balance`, `endsAtMs`, and `staleAtMs`.
 
 | State | Meaning |
 | --- | --- |
@@ -113,37 +113,37 @@ A Feature selection contains `state` and `access`. Access contains `allowed`, `u
 
 The hooks observe one immutable native snapshot. They do not fetch, consume usage, or create a separate cache. A change to another Feature does not rerender your unchanged selection.
 
-Use an explicit query when you need fresh authority or entity-specific access:
+Use an explicit query when you want to read or refresh from the Sync engine:
 
 ```ts
 const access = await nuxie.hasFeature('exports', {
-  policy: 'remote',
   requiredBalance: 1,
-  entityId: 'project-123', // omit for unscoped access
+  refresh: true,
 });
+
+const all = await nuxie.refreshFeatures();
 ```
 
-Scoped query results are returned to the caller; they never overwrite an unrelated global hook result. A query that finishes after the customer changes rejects with `staleOperation`.
+A query that finishes after the customer changes rejects with `staleOperation`.
 
-## Consume with a stable operation ID
+## Spend metered Features with a stable operation ID
 
 ```ts
-const result = await nuxie.consumeFeature('exports', {
-  quantity: 1,
-  operationId: exportJob.id,
-  entityId: exportJob.projectId,
+const result = await nuxie.spendFeature('exports', {
+  amount: 1,
+  operation: exportJob.id,
 });
 
-if (result.accepted) {
+if (result.spent) {
   await startExport(exportJob);
 }
 ```
 
-`operationId` identifies one business action. **Reuse it when retrying that action.** A new ID means a new spend. Native owns persistence and retries; your app should also make the work it starts idempotent.
+`operation` identifies one business action. **Reuse it when retrying that action.** A new ID means a new spend. Native owns persistence and retries; your app should also make the work it starts idempotent.
 
-Check `accepted` to decide whether consumption committed. A successful final-unit spend may return `accepted: true`, `balance: 0`, and `active: false`. `active` describes access after the command. The result also includes `code`, `quantity`, `operationId`, `unlimited`, and `idempotentReplay`.
+Check `spent` to decide whether the spend committed. The result also includes `featureId`, `operation`, `amount`, `reason` (when refused, for example `'not_enough'`), `balance`, and `unlimited`.
 
-Quantities and required balances must be positive safe integers. An uncertain network outcome is not permission to retry under a different operation ID. Entity scope uses grants explicitly assigned to that entity; it does not borrow another entity's credits.
+Amounts and required balances must be positive 32-bit integers. An uncertain network outcome is not permission to retry under a different operation ID.
 
 ## Identify your customer
 
@@ -158,27 +158,24 @@ const anonymousId = await nuxie.getAnonymousId();
 const identified = await nuxie.getIsIdentified();
 
 await nuxie.reset(); // Sign out and rotate the anonymous identity.
-await nuxie.setLocaleIdentifier('fr-FR');
-await nuxie.setLocaleIdentifier(null); // Follow the device again.
 ```
 
-Locale changes withdraw the current profile until the next launch or foreground synchronization. Calling `identify` with the same stored customer ID does not force a refresh.
-
-Call `identify` when your app knows the customer and `reset` on sign-out. Do not reset in React effect cleanup. Set `keepAnonymousId: true` only when your identity policy intentionally retains it.
+Calling `identify` with the same stored customer ID does not force a refresh. Call `identify` when your app knows the customer and `reset` on sign-out. Do not reset in React effect cleanup.
 
 ## Trigger an Experience
 
 ```ts
 await nuxie.trigger('premium_library_requested', { source: 'library' });
+const handled = await nuxie.navigate('nuxie://experience/offer');
 await nuxie.dismiss();
 ```
 
-Author the trigger in Nuxie. `trigger()` acknowledges native invocation; it does not promise that an Experience presented or a Journey completed. Observe native activity and App Actions for what happens next.
+Author the trigger in Nuxie. `trigger()` acknowledges native invocation; it does not promise that an Experience presented. Observe Feature changes and App Actions for what happens next.
 
 ```tsx
 <NuxieProvider
   configuration={configuration}
-  onActivity={activity => analytics.record(activity.name)}
+  onFeatureChange={change => analytics.record(change.featureId, change.newValue.allowed)}
   onAppAction={action => navigationQueue.enqueue(action)}
   onError={reportError}
 >
@@ -186,7 +183,7 @@ Author the trigger in Nuxie. `trigger()` acknowledges native invocation; it does
 </NuxieProvider>
 ```
 
-Use `useNuxieActivity(handler)` and `useNuxieAppAction(handler)` for component subscriptions, or `nuxie.onActivity(handler)` / `nuxie.onAppAction(handler)` outside React. Each client subscription returns an unsubscribe function. Events are live and are not replayed. Install startup-sensitive handlers on the root provider, and queue navigation until your router is ready.
+Use `useNuxieFeatureChange(handler)` and `useNuxieAppAction(handler)` for component subscriptions, or `nuxie.onFeatureChange(handler)` / `nuxie.onAppAction(handler)` outside React. Each client subscription returns an unsubscribe function. Events are live and are not replayed. Install startup-sensitive handlers on the root provider, and queue navigation until your router is ready.
 
 ## Purchases, your way
 

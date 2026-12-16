@@ -6,29 +6,30 @@ Import the client, hooks, and public types from `@nuxie/react-native`. [Type def
 
 | Method | Result / behavior |
 | --- | --- |
-| `configure(configuration)` | `Promise<void>`; identical concurrent setup shares work. |
+| `configure(configuration)` | `Promise<void>`; identical concurrent setup shares work. Supports `experiencesEnabled`, `redactSensitiveData`, `testStoreEnabled`, and `billing`. |
 | `getStatus()` / `subscribeStatus(listener)` | Cached immutable lifecycle state / unsubscribe function. |
 | `getFeatures()` / `subscribeFeatures(listener)` | Coherent global snapshot / unsubscribe function. |
 | `identify(customerId, { properties?, propertiesSetOnce? })` | Changes identity through native. |
-| `reset({ keepAnonymousId? })` | Rotates anonymous identity unless explicitly retained. |
+| `reset()` | Resets install state and rotates to a new anonymous identity. |
 | `getDistinctId()` / `getAnonymousId()` / `getIsIdentified()` | Async identity reads. |
-| `setLocaleIdentifier(localeOrNull)` | Sets the locale for the next launch/foreground profile sync; null restores device behavior. Current profile authority is withdrawn until synchronization. |
-| `trigger(event, properties?)` | Acknowledges native invocation. |
+| `trigger(event, properties?)` | Tracks an event and offers it to the local Experience runner. |
+| `navigate(url)` | `Promise<boolean>`; routes a deep link to the currently presented Experience. |
 | `dismiss()` | Dismisses the presented Experience. |
-| `hasFeature(featureId, { requiredBalance?, entityId?, policy? })` | `Promise<FeatureAccess>`; cacheFirst is default. |
-| `consumeFeature(featureId, { quantity, operationId, entityId? })` | `Promise<FeatureConsumption>`; check `accepted`. |
+| `hasFeature(featureId, { requiredBalance?, refresh? })` | `Promise<FeatureAccess>`; reads cached facts by default, or refreshes from Sync when `refresh: true`. |
+| `spendFeature(featureId, { amount?, operation? })` | `Promise<SpendResult>`; check `spent`. Supply a stable `operation` ID for idempotent retries. |
+| `refreshFeatures()` | `Promise<Readonly<Record<string, FeatureAccess>>>`; forces a fresh sync and returns evaluated access. |
 | `restorePurchases()` | `Promise<RestoreResult>`. |
-| `onActivity(listener)` / `onAppAction(listener)` / `onError(listener)` | Live subscriptions returning unsubscribe functions. |
+| `onFeatureChange(listener)` / `onAppAction(listener)` / `onError(listener)` | Live subscriptions returning unsubscribe functions. |
 | `shutdown()` | Explicit native teardown and JS state cleanup. |
 
 ## React
 
-- `NuxieProvider`: optional `client`, optional `configuration`, and `onActivity`, `onAppAction`, `onError` callbacks. Children render during initialization.
+- `NuxieProvider`: optional `client`, optional `configuration`, and `onFeatureChange`, `onAppAction`, `onError` callbacks. Children render during initialization.
 - `useNuxie()`: provider client, or the process singleton.
 - `useNuxieStatus()`: immutable lifecycle status.
 - `useFeatures()`: global immutable snapshot.
 - `useFeature(id)`: stable `{ state, access }` selection; never fetches or spends.
-- `useNuxieActivity(handler)` / `useNuxieAppAction(handler)`: live subscription with the latest callback and automatic unsubscribe.
+- `useNuxieFeatureChange(handler)` / `useNuxieAppAction(handler)`: live subscription with the latest callback and automatic unsubscribe.
 
 ## State and errors
 
