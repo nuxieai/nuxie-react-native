@@ -1,4 +1,4 @@
-import type { JsonObject, NuxieActivity, NuxieClient, NuxieConfiguration } from '@nuxie/react-native';
+import type { FeatureChange, JsonObject, NuxieClient, NuxieConfiguration } from '@nuxie/react-native';
 
 /** Development-host observations. The independent server/log oracle owns verdicts. */
 export interface ProbeConfiguration {
@@ -27,12 +27,12 @@ export async function runV3Probe(client: NuxieClient, endpoint: string) {
     return response.json();
   };
   const config: ProbeConfiguration = await request('/probe');
-  const activities: NuxieActivity[] = [];
+  const featureChanges: FeatureChange[] = [];
   const appActions: unknown[] = [];
   const errors: string[] = [];
   const states: unknown[] = [];
   const subscriptions = [
-    client.onActivity(value => activities.push(value)),
+    client.onFeatureChange(value => featureChanges.push(value)),
     client.onAppAction(value => appActions.push(value)),
     client.onError(error => errors.push(error.message)),
     client.subscribeFeatures(() => states.push(client.getFeatures())),
@@ -62,7 +62,6 @@ export async function runV3Probe(client: NuxieClient, endpoint: string) {
     if (config.accepted) await wait('features-ready', () => client.getFeatures().state === 'ready');
     await client.trigger(config.event, config.triggerProperties);
     checkpoints.push('triggered');
-    if (config.accepted) await wait('journey-completed', () => activities.some(value => value.name === 'journey_completed'));
     for (let index = 0; index < 45; index++) {
       await client.trigger('wrapper_v3_transport_probe', { probeIndex: index, consumer: config.consumer });
     }
@@ -87,7 +86,7 @@ export async function runV3Probe(client: NuxieClient, endpoint: string) {
       checkpoints.push('native-shutdown-completed');
     });
     const observation = { caseName: config.caseName, consumer: config.consumer, platform: config.platform,
-      customerId: config.customerId, nativeVersion, checkpoints, activities, appActions, errors, states,
+      customerId: config.customerId, nativeVersion, checkpoints, featureChanges, appActions, errors, states,
       finalFeatureState, failure: failure ?? null };
     const response = await fetch(base + '/observations', { method: 'POST',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(observation) });

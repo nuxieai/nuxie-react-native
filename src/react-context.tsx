@@ -1,19 +1,19 @@
 import { createContext, useContext, useEffect, useRef, useSyncExternalStore } from 'react';
 import type { PropsWithChildren } from 'react';
-import type { AppAction, FeatureSelection, NuxieActivity, NuxieClient, NuxieConfiguration } from './types';
+import type { AppAction, FeatureChange, FeatureSelection, NuxieClient, NuxieConfiguration } from './types';
 import { nuxie } from './singleton';
 const Context = createContext<NuxieClient>(nuxie);
 export interface NuxieProviderProps extends PropsWithChildren {
   client?: NuxieClient;
   configuration?: NuxieConfiguration;
-  onActivity?: (activity: NuxieActivity) => void;
+  onFeatureChange?: (change: FeatureChange) => void;
   onAppAction?: (action: AppAction) => void;
   onError?: (error: Error) => void;
 }
 export function NuxieProvider({ client = nuxie, configuration, children, ...handlers }: NuxieProviderProps) {
   const current = useRef(handlers); current.current = handlers;
   useEffect(() => {
-    const off = [client.onActivity(v => current.current.onActivity?.(v)),
+    const off = [client.onFeatureChange(v => current.current.onFeatureChange?.(v)),
       client.onAppAction(v => current.current.onAppAction?.(v)), client.onError(v => current.current.onError?.(v))];
     return () => off.forEach(unsubscribe => unsubscribe());
   }, [client]);
@@ -37,9 +37,9 @@ export function useFeature(featureId: string): FeatureSelection {
   };
   return useSyncExternalStore(client.subscribeFeatures, get, get);
 }
-export function useNuxieActivity(handler: (activity: NuxieActivity) => void) {
+export function useNuxieFeatureChange(handler: (change: FeatureChange) => void) {
   const client = useNuxie(), current = useRef(handler); current.current = handler;
-  useEffect(() => client.onActivity(value => current.current(value)), [client]);
+  useEffect(() => client.onFeatureChange(value => current.current(value)), [client]);
 }
 export function useNuxieAppAction(handler: (action: AppAction) => void) {
   const client = useNuxie(), current = useRef(handler); current.current = handler;

@@ -18,6 +18,8 @@ export function checkHosts(platform = 'all', runCommand = (command, args, cwd, e
   if (ios && process.platform !== 'darwin') throw new Error('iOS host readiness requires macOS');
   const env = {
     ...process.env,
+    NUX_RUNTIME_USE_LOCAL: '0',
+    NUX_MACHINE_USE_LOCAL: '0',
     BUNDLE_GEMFILE: `${root}/examples/bare/Gemfile`,
     BUNDLE_PATH: `${root}/.build/gems`,
     BUNDLE_FROZEN: 'true',

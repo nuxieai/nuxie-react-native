@@ -1,5 +1,5 @@
 import { NuxieError } from './errors';
-import type { AppAction, FeatureAccess, FeatureSnapshot, JsonObject, NuxieActivity, RestoreResult, StoreProduct } from './types';
+import type { AppAction, FeatureAccess, FeatureChange, FeatureSnapshot, JsonObject, RestoreResult, SpendResult, StoreProduct } from './types';
 
 export function invalid(message: string): never { throw new NuxieError('invalidPayload', message); }
 export function object(value: unknown): Record<string, unknown> {
@@ -15,7 +15,7 @@ export function text(value: string, name: string): string {
   return value;
 }
 export function positive(value: number): number {
-  if (!Number.isSafeInteger(value) || value <= 0) throw new NuxieError('invalidArgument', 'Quantity and required balance must be positive safe integers');
+  if (!Number.isSafeInteger(value) || value <= 0 || value > 0x7fffffff) throw new NuxieError('invalidArgument', 'Amount and required balance must be positive 32-bit integers');
   return value;
 }
 export function json(value: unknown): string {
@@ -38,9 +38,35 @@ export function frozen<T>(value: T): T {
   return value;
 }
 export function access(value: unknown): FeatureAccess {
-  const v = object(value); const type = string(v.type);
-  if (type !== 'boolean' && type !== 'metered' && type !== 'creditSystem') return invalid('Unknown Feature type');
-  return frozen({ allowed: bool(v.allowed), unlimited: bool(v.unlimited), balance: nullable(v.balance, number), type });
+  const v = object(value);
+  return frozen({
+    featureId: string(v.featureId),
+    allowed: bool(v.allowed),
+    isMetered: bool(v.isMetered),
+    unlimited: bool(v.unlimited),
+    balance: nullable(v.balance, number),
+    endsAtMs: nullable(v.endsAtMs, number),
+    staleAtMs: nullable(v.staleAtMs, number),
+  });
+}
+export function featureMap(value: unknown): Readonly<Record<string, FeatureAccess>> {
+  return frozen(Object.fromEntries(Object.entries(object(value)).map(([key, item]) => [key, access(item)])));
+}
+export function featureChange(value: unknown): FeatureChange {
+  const v = object(value);
+  return frozen({ featureId: string(v.featureId), oldValue: nullable(v.oldValue, access), newValue: access(v.newValue) });
+}
+export function spend(value: unknown): SpendResult {
+  const v = object(value);
+  return frozen({
+    featureId: string(v.featureId),
+    operation: string(v.operation),
+    amount: number(v.amount),
+    spent: bool(v.spent),
+    reason: nullable(v.reason, string),
+    balance: number(v.balance),
+    unlimited: bool(v.unlimited),
+  });
 }
 function counter(value: unknown): string { const v = string(value); return /^(0|[1-9]\d*)$/.test(v) ? v : invalid('Invalid native counter'); }
 export function snapshot(value: unknown): FeatureSnapshot {
@@ -56,15 +82,10 @@ export function restore(value: unknown): RestoreResult {
   return invalid('Unknown restore outcome');
 }
 function properties(value: unknown): JsonObject { const v = object(value); json(v); return frozen(v as JsonObject); }
-export function activity(value: unknown): NuxieActivity {
-  const v = object(value);
-  return frozen({ schemaVersion: number(v.schemaVersion), id: string(v.id), timestampMs: number(v.timestampMs),
-    receivedAtMs: number(v.receivedAtMs), name: string(v.name), properties: properties(v.properties) });
-}
 export function action(value: unknown): AppAction {
   const v = object(value), e = object(v.experience);
   return frozen({ name: string(v.name), payload: nullable(v.payload, properties), experience: {
-    experienceId: string(e.experienceId), experienceVersion: nullable(e.experienceVersion, string), journeyId: nullable(e.journeyId, string) } });
+    experienceId: string(e.experienceId), experienceVersion: nullable(e.experienceVersion, string) } });
 }
 export function product(value: unknown): StoreProduct {
   const v = object(value), platform = string(v.platform);

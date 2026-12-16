@@ -4,7 +4,6 @@ import ai.nuxie.sdk.*
 import ai.nuxie.sdk.billing.PurchaseHandlingMode
 import ai.nuxie.sdk.billing.RestoreResult
 import ai.nuxie.sdk.features.FeatureAccess
-import ai.nuxie.sdk.features.FeatureCheckPolicy
 import ai.nuxie.sdk.features.FeatureInfo
 import com.facebook.react.bridge.*
 import com.facebook.react.module.annotations.ReactModule
@@ -17,6 +16,7 @@ import java.lang.ref.WeakReference
 class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpec(context), LifecycleEventListener {
   companion object {
     const val NAME = "Nuxie"
+    private const val BRIDGE_CONTRACT = 2
     private var owner = WeakReference<NuxieModule>(null)
     private var configurationKey: String? = null
   }
@@ -25,21 +25,24 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
   private var snapshotJob: Job? = null
   private val purchases = NuxiePurchaseDelegateBridge(emitEvent = { name, value -> scope.launch { send(name, value) } })
   private val listener = object : NuxieListener {
-    override fun onActivityEmitted(sdk: Nuxie, info: NuxieActivityInfo) {
-      scope.launch { send("activity", mapOf("schemaVersion" to NuxieActivityInfo.SCHEMA_VERSION,
-        "id" to info.id, "timestampMs" to info.timestampMillis, "receivedAtMs" to info.receivedAtMillis,
-        "name" to info.name, "properties" to info.properties.mapValues { (_, v) -> when(v) {
-          is NuxieActivityValue.String -> v.value; is NuxieActivityValue.Int -> v.value
-          is NuxieActivityValue.Double -> v.value; is NuxieActivityValue.Bool -> v.value
-        } })) }
+    override fun featureAccessDidChange(featureId: String, oldAccess: FeatureAccess?, newAccess: FeatureAccess) {
+      scope.launch {
+        send("featureChange", mapOf(
+          "featureId" to featureId,
+          "oldValue" to oldAccess?.toWire(),
+          "newValue" to newAccess.toWire(),
+        ))
+      }
     }
     override fun onAppActionRequested(sdk: Nuxie, action: AppAction) {
-      scope.launch { send("appAction", mapOf("name" to action.name,
-        "payload" to action.payload?.mapValues { (_, v) -> when(v) {
-          is AppActionValue.String -> v.value; is AppActionValue.Int -> v.value
-          is AppActionValue.Double -> v.value; is AppActionValue.Bool -> v.value
-        } }, "experience" to mapOf("experienceId" to action.experience.experienceId,
-          "experienceVersion" to action.experience.experienceVersion, "journeyId" to action.experience.journeyId))) }
+      scope.launch {
+        send("appAction", mapOf("name" to action.name,
+          "payload" to action.payload?.mapValues { (_, v) -> when(v) {
+            is AppActionValue.String -> v.value; is AppActionValue.Int -> v.value
+            is AppActionValue.Double -> v.value; is AppActionValue.Bool -> v.value
+          } }, "experience" to mapOf("experienceId" to action.experience.experienceId,
+            "experienceVersion" to action.experience.experienceVersion)))
+      }
     }
   }
   override fun getName() = NAME
@@ -72,7 +75,7 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
   override fun configure(configuration: String, promise: Promise) = run(promise) {
     if (!android.os.Build.SUPPORTED_ABIS.any { it == "arm64-v8a" || it == "x86_64" }) throw BridgeFailure("unsupportedArchitecture", "Nuxie requires a 64-bit Android device")
     val input = JSONObject(configuration)
-    if (input.getInt("contract") != 1) throw BridgeFailure("incompatibleBridge", "Rebuild the app with the matching native SDK")
+    if (input.optInt("contract", -1) != BRIDGE_CONTRACT) throw BridgeFailure("incompatibleBridge", "Rebuild the app with the matching native SDK")
     val attached = input.getString("session")
     val apiKey = input.getString("apiKey")
     require(apiKey.isNotBlank() && attached.isNotBlank())
@@ -87,10 +90,18 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
       val config = NuxieConfiguration(apiKey = apiKey).apply {
         environment = if (input.optString("environment") == "development") NuxieEnvironment.DEVELOPMENT else NuxieEnvironment.PRODUCTION
         logLevel = when(input.optString("logLevel")) {
-          "verbose" -> LogLevel.DEBUG; "debug" -> LogLevel.DEBUG; "info" -> LogLevel.INFO
+          "verbose" -> LogLevel.VERBOSE; "debug" -> LogLevel.DEBUG; "info" -> LogLevel.INFO
           "error" -> LogLevel.ERROR; "none" -> LogLevel.NONE; else -> LogLevel.WARN
         }
-        localeIdentifier = input.nullableString("localeIdentifier")
+        if (input.has("experiencesEnabled") && !input.isNull("experiencesEnabled")) {
+          experiencesEnabled = input.getBoolean("experiencesEnabled")
+        }
+        if (input.has("redactSensitiveData") && !input.isNull("redactSensitiveData")) {
+          redactSensitiveData = input.getBoolean("redactSensitiveData")
+        }
+        if (input.has("testStoreEnabled") && !input.isNull("testStoreEnabled")) {
+          testStoreEnabled = input.getBoolean("testStoreEnabled")
+        }
         purchaseHandlingMode = if (input.optString("purchaseHandlingMode") == "observer") PurchaseHandlingMode.APP_MANAGED else PurchaseHandlingMode.NUXIE_MANAGED
         purchaseDelegate = if (input.optBoolean("externalBilling")) purchases else null
       }
@@ -104,7 +115,7 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
       else Nuxie.setup(context.currentActivity ?: context, config)
       configurationKey = key
       snapshotJob = scope.launch { Nuxie.features.snapshot.collect { send("features", it.toWire()) } }
-      JSONObject(mapOf("session" to attached, "contract" to 1, "nativeVersion" to Nuxie.version,
+      JSONObject(mapOf("session" to attached, "contract" to BRIDGE_CONTRACT, "nativeVersion" to Nuxie.version,
         "snapshot" to Nuxie.features.snapshot.value.toWire())).toString()
     } catch (error: Exception) {
       if (!Nuxie.isSetup) { owner.clear(); session = null; if (Nuxie.listener === listener) Nuxie.listener = null }
@@ -113,7 +124,7 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
   }
   override fun shutdown(session: String, promise: Promise) = run(promise, session) {
     snapshotJob?.cancel(); purchases.cancelPending("shutdown")
-    withContext(Dispatchers.Default) { Nuxie.shutdown() }
+    Nuxie.shutdownAndAwait()
     if (Nuxie.listener === listener) Nuxie.listener = null
     this.session = null; owner.clear(); configurationKey = null; null
   }
@@ -121,25 +132,38 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
     val options = JSONObject(properties)
     Nuxie.identify(customerId, options.optJSONObject("properties")?.toMap(), options.optJSONObject("propertiesSetOnce")?.toMap()); null
   }
-  override fun reset(session: String, keepAnonymousId: Boolean, promise: Promise) = run(promise, session) { Nuxie.reset(keepAnonymousId); null }
+  override fun reset(session: String, promise: Promise) = run(promise, session) { Nuxie.reset(); null }
   override fun getIdentity(session: String, promise: Promise) = run(promise, session) {
     JSONObject(mapOf("distinctId" to Nuxie.distinctId, "anonymousId" to Nuxie.anonymousId, "isIdentified" to Nuxie.isIdentified)).toString()
   }
-  override fun setLocaleIdentifier(session: String, locale: String?, promise: Promise) = run(promise, session) { Nuxie.setLocaleIdentifier(locale); null }
   override fun trigger(session: String, event: String, properties: String, promise: Promise) = run(promise, session) { Nuxie.trigger(event, JSONObject(properties).toMap()); null }
   override fun dismiss(session: String, promise: Promise) = run(promise, session) { Nuxie.dismiss(); null }
+  override fun navigate(session: String, url: String, promise: Promise) = run(promise, session) { Nuxie.navigate(url) }
   override fun hasFeature(session: String, featureId: String, options: String, promise: Promise) = run(promise, session) {
     val input = JSONObject(options)
-    val result = Nuxie.hasFeature(featureId, input.optDouble("requiredBalance", 1.0), input.nullableString("entityId"),
-      if (input.optString("policy") == "remote") FeatureCheckPolicy.REMOTE else FeatureCheckPolicy.CACHE_FIRST)
+    val requiredBalance = if (input.has("requiredBalance") && !input.isNull("requiredBalance")) input.getInt("requiredBalance") else 1
+    val refresh = input.optBoolean("refresh", false)
+    val result = Nuxie.hasFeature(featureId, requiredBalance, refresh)
     JSONObject(result.toWire()).toString()
   }
-  override fun consumeFeature(session: String, featureId: String, options: String, promise: Promise) = run(promise, session) {
+  override fun spendFeature(session: String, featureId: String, options: String, promise: Promise) = run(promise, session) {
     val input = JSONObject(options)
-    val result = Nuxie.consumeFeature(featureId, input.getDouble("quantity"), input.getString("operationId"), input.nullableString("entityId"))
-    JSONObject(mapOf("operationId" to result.operationId, "accepted" to result.accepted, "code" to result.code,
-      "quantity" to result.quantity, "balance" to result.balance, "unlimited" to result.unlimited,
-      "active" to result.active, "idempotentReplay" to result.idempotentReplay)).toString()
+    val amount = if (input.has("amount") && !input.isNull("amount")) input.getInt("amount") else 1
+    val operation = input.nullableString("operation")
+    val result = Nuxie.spendFeature(featureId, amount, operation)
+    JSONObject(mapOf(
+      "featureId" to result.featureId,
+      "operation" to result.operation,
+      "amount" to result.amount,
+      "spent" to result.spent,
+      "reason" to result.reason,
+      "balance" to result.balance,
+      "unlimited" to result.unlimited,
+    )).toString()
+  }
+  override fun refreshFeatures(session: String, promise: Promise) = run(promise, session) {
+    val result = Nuxie.refreshFeatures()
+    JSONObject(result.mapValues { it.value.toWire() }).toString()
   }
   override fun restorePurchases(session: String, promise: Promise) = run(promise, session) {
     JSONObject(when(Nuxie.restorePurchases()) {
@@ -152,15 +176,19 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
   override fun completeRestore(session: String, requestId: String, result: String, promise: Promise) = run(promise, session) { purchases.completeRestore(requestId, JSONObject(result).toMap()); null }
 }
 private class BridgeFailure(val code: String, message: String) : IllegalStateException(message)
-private fun FeatureAccess.toWire() = mapOf("allowed" to allowed, "unlimited" to unlimited, "balance" to balance, "type" to when(type) {
-  ai.nuxie.sdk.features.FeatureType.BOOLEAN -> "boolean"
-  ai.nuxie.sdk.features.FeatureType.METERED -> "metered"
-  ai.nuxie.sdk.features.FeatureType.CREDIT_SYSTEM -> "creditSystem"
-})
+private fun FeatureAccess.toWire(): Map<String, Any?> = mapOf(
+  "featureId" to featureId,
+  "allowed" to allowed,
+  "isMetered" to isMetered,
+  "unlimited" to unlimited,
+  "balance" to balance,
+  "endsAtMs" to endsAtMillis,
+  "staleAtMs" to staleAtMillis,
+)
 private fun FeatureInfo.Snapshot.toWire(): Map<String, Any?> = mapOf("identityGeneration" to identityGeneration.toString(), "revision" to revision.toString(),
   "state" to when(state) { FeatureInfo.State.Unknown -> "unknown"; FeatureInfo.State.Ready -> "ready"; FeatureInfo.State.Reconciling -> "reconciling" },
   "all" to all.mapValues { it.value.toWire() })
-private fun JSONObject.nullableString(key: String): String? = if (isNull(key)) null else getString(key)
+private fun JSONObject.nullableString(key: String): String? = if (!has(key) || isNull(key)) null else getString(key)
 private fun JSONObject.toMap(): Map<String, Any?> = keys().asSequence().associateWith { key -> jsonValue(get(key)) }
 private fun jsonValue(value: Any?): Any? = when(value) {
   JSONObject.NULL -> null

@@ -6,7 +6,7 @@ import { palette } from './theme';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import type { NuxieConfiguration } from '@nuxie/react-native';
 
-export interface LabDefaults { iosKey?: string; androidKey?: string; customerId?: string; featureId?: string; event?: string; entityA?: string; entityB?: string; validateOnConnect?: boolean; v3ProbeUrl?: string }
+export interface LabDefaults { iosKey?: string; androidKey?: string; customerId?: string; featureId?: string; event?: string; validateOnConnect?: boolean; v3ProbeUrl?: string }
 export function Lab({ host, defaults = {} }: { host: string; defaults?: LabDefaults }) {
   const styles = useStyles();
   const [configuration, setConfiguration] = useState<NuxieConfiguration | undefined>(() => defaults.iosKey && defaults.androidKey ? { apiKeys: { ios: defaults.iosKey, android: defaults.androidKey }, environment: 'development', logLevel: 'debug' } : undefined);
@@ -15,7 +15,8 @@ export function Lab({ host, defaults = {} }: { host: string; defaults?: LabDefau
   const record = (label: string, value?: unknown) => { console.info('[Nuxie Lab]', label, value ?? ''); setLog(previous => [`${label}${value === undefined ? '' : ` · ${typeof value === 'string' ? value : JSON.stringify(value)}`}`, ...previous].slice(0, 20)); };
   return <SafeAreaProvider><SafeAreaView style={styles.screen}><NuxieProvider configuration={configuration}
     onError={error => record('Error', error.message)}
-    onActivity={event => record(event.name)} onAppAction={action => record('App Action', action.name)}>
+    onFeatureChange={change => record('Feature changed', { featureId: change.featureId, allowed: change.newValue.allowed, balance: change.newValue.balance })}
+    onAppAction={action => record('App Action', action.name)}>
     <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       <Text style={styles.eyebrow}>NUXIE / SDK LAB</Text>
       <Text style={styles.title}>Make every{ '\n' }moment count.</Text>
@@ -26,7 +27,7 @@ export function Lab({ host, defaults = {} }: { host: string; defaults?: LabDefau
         <Action label="Connect Nuxie" disabled={!ios.trim() || !android.trim()} onPress={() => setConfiguration({ apiKeys: { ios, android }, environment: 'development', logLevel: 'debug' })} />
       </Card>}
       <Console defaults={defaults} record={record} onDisconnect={() => setConfiguration(undefined)} />
-      <Card title="Live activity" description="Native events and App Actions appear here as they happen.">
+      <Card title="Live activity" description="Feature changes and App Actions appear here as they happen.">
         {log.length ? log.map((entry, index) => <Text selectable style={styles.log} key={`${index}-${entry}`}>{entry}</Text>) : <Text style={styles.muted}>Waiting for your first moment.</Text>}
       </Card>
       <Text style={styles.footer}>Experiences run natively. Your app stays yours.</Text>
@@ -38,18 +39,17 @@ function Console({ defaults, record, onDisconnect }: { onDisconnect: () => void;
   const client = useNuxie(), status = useNuxieStatus(), features = useFeatures();
   const [customer, setCustomer] = useState(defaults.customerId ?? 'sdk-lab-customer');
   const [feature, setFeature] = useState(defaults.featureId ?? 'premium_library');
-  const [locale, setLocale] = useState('');
   const [event, setEvent] = useState(defaults.event ?? 'premium_library_requested');
-  const [entity, setEntity] = useState(''), [operation, setOperation] = useState('');
-  const [entityA, setEntityA] = useState(defaults.entityA ?? ''), [entityB, setEntityB] = useState(defaults.entityB ?? '');
+  const [operation, setOperation] = useState('');
+  const [deepLink, setDeepLink] = useState('');
   const [busy, setBusy] = useState(false);
   const selected = useFeature(feature);
   const started = useRef(false);
   useEffect(() => {
-    if (!defaults.validateOnConnect || status.state !== 'configured' || started.current || !defaults.entityA || !defaults.entityB) return;
+    if (!defaults.validateOnConnect || status.state !== 'configured' || started.current) return;
     started.current = true;
     void run('API checks', () => runChecks(client, { customerId: customer, featureId: feature,
-      entityA: defaults.entityA!, entityB: defaults.entityB!, operationId: `rn-${Platform.OS}-${Date.now()}` }, record));
+      operation: `rn-${Platform.OS}-${Date.now()}` }, record));
   }, [status.state, defaults, client, customer, feature]);
   const ready = status.state === 'configured' && !busy;
   async function run(label: string, action: () => Promise<unknown>) {
@@ -67,28 +67,24 @@ function Console({ defaults, record, onDisconnect }: { onDisconnect: () => void;
       <Action label="Identify customer" disabled={!ready || !customer} onPress={() => void run('Identify', async () => { await client.identify(customer); return client.getDistinctId(); })} />
       <Action label="Reset to a new anonymous customer" secondary disabled={!ready} onPress={() => void run('Reset', async () => { await client.reset(); return client.getAnonymousId(); })} />
       <Action label="Read customer identity" secondary disabled={!ready} onPress={() => void run('Identity', async () => ({ distinctId: await client.getDistinctId(), anonymousId: await client.getAnonymousId(), isIdentified: await client.getIsIdentified() }))} />
-      <Text style={styles.muted}>Locale changes apply at the next launch or foreground sync. Access waits for that sync.</Text>
-      <Field label="Locale override (for example en_US)" value={locale} onChangeText={setLocale} />
-      <Action label="Use locale override" secondary disabled={!ready || !locale.trim()} onPress={() => void run('Locale override', () => client.setLocaleIdentifier(locale.trim()))} />
-      <Action label="Follow device locale" secondary disabled={!ready} onPress={() => void run('Device locale', () => client.setLocaleIdentifier(null))} />
     </Card>
-    <Card title="02 / Feature access" description="The live selection is global. A scoped check is a separate authoritative query.">
+    <Card title="02 / Feature access" description="Reads from local Sync facts in 0ms, or refreshes from the server.">
       <Field label="Feature ID" value={feature} onChangeText={setFeature} />
       <View style={styles.access}><Text style={styles.accessTitle}>{selected.state === 'unknown' ? 'Waiting for authority' : selected.access?.allowed ? 'Access available' : 'No current access'}</Text><Text style={styles.muted}>{selected.access?.unlimited ? 'Unlimited' : `Balance ${selected.access?.balance ?? '—'}`}</Text></View>
-      <Field label="Entity ID (optional)" value={entity} onChangeText={setEntity} />
-      <Action label="Check with server" disabled={!ready || !feature} onPress={() => void run('Remote access', () => client.hasFeature(feature, { policy: 'remote', ...(entity ? { entityId: entity } : {}) }))} />
-      <Field label="Operation ID for this spend" value={operation} onChangeText={setOperation} />
+      <Action label="Refresh feature from server" disabled={!ready || !feature} onPress={() => void run('Remote access', () => client.hasFeature(feature, { refresh: true }))} />
+      <Action label="Refresh all features" secondary disabled={!ready} onPress={() => void run('Refresh all', () => client.refreshFeatures())} />
+      <Field label="Operation ID for this spend (optional)" value={operation} onChangeText={setOperation} />
       <Text style={styles.muted}>Use the same operation ID when retrying. A new ID means a new spend.</Text>
-      <Action label="Consume one unit" secondary disabled={!ready || !feature || !operation} onPress={() => void run('Consumption', () => client.consumeFeature(feature, { quantity: 1, operationId: operation, ...(entity ? { entityId: entity } : {}) }))} />
+      <Action label="Spend one unit" secondary disabled={!ready || !feature} onPress={() => void run('Spend', () => client.spendFeature(feature, { amount: 1, ...(operation.trim() ? { operation: operation.trim() } : {}) }))} />
     </Card>
-    <Card title="03 / Validate the backend" description="Use a metered Feature with separate positive grants for two entities. This checks identity, scope isolation, consumption, retry safety, and reset. Each run spends one unit from Entity A.">
-      <Field label="Entity A" value={entityA} onChangeText={setEntityA} />
-      <Field label="Entity B" value={entityB} onChangeText={setEntityB} />
-      <Action label="Run API checks · spend one unit" disabled={!ready || !customer || !feature || !entityA || !entityB || entityA === entityB} onPress={() => void run('API checks', () => runChecks(client, { customerId: customer, featureId: feature, entityA, entityB, operationId: `rn-${Platform.OS}-${Date.now()}` }, record))} />
+    <Card title="03 / Validate the backend" description="Use a metered Feature with a positive grant. This checks identity, feature readiness, spend, idempotent retry, and reset.">
+      <Action label="Run API checks · spend one unit" disabled={!ready || !customer || !feature} onPress={() => void run('API checks', () => runChecks(client, { customerId: customer, featureId: feature, operation: `rn-${Platform.OS}-${Date.now()}` }, record))} />
     </Card>
-    <Card title="04 / Experiences" description="Trigger your authored event. Watch the native presentation and its activity above.">
+    <Card title="04 / Experiences" description="Trigger your authored event, route a deep link, or dismiss the presented Experience.">
       <Field label="Trigger event" value={event} onChangeText={setEvent} />
       <Action label="Trigger Experience" disabled={!ready || !event} onPress={() => void run('Trigger accepted', () => client.trigger(event, { source: 'react_native_sdk_lab' }))} />
+      <Field label="Experience URL" value={deepLink} onChangeText={setDeepLink} />
+      <Action label="Navigate presented Experience" secondary disabled={!ready || !deepLink.trim()} onPress={() => void run('Navigate', () => client.navigate(deepLink.trim()))} />
       <Action label="Dismiss presented Experience" secondary disabled={!ready} onPress={() => void run('Dismiss', () => client.dismiss())} />
       <Action label="Restore purchases" secondary disabled={!ready} onPress={() => void run('Restore', () => client.restorePurchases())} />
     </Card>

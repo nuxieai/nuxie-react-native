@@ -12,7 +12,11 @@ const bytes = readFileSync(new URL(artifact, root));
 const expected = readFileSync(new URL(`${artifact}.sha256`, root), 'utf8').trim();
 assert.equal(createHash('sha256').update(bytes).digest('hex'), expected, 'Native artifact digest differs');
 const archiveFiles = execFileSync('unzip', ['-Z1', new URL(artifact, root).pathname], { encoding: 'utf8' }).split('\n');
-for (const abi of ['arm64-v8a', 'x86_64']) assert(archiveFiles.some(path => path.startsWith(`jni/${abi}/`) && path.endsWith('.so')), `Missing ${abi}`);
+for (const abi of ['arm64-v8a', 'x86_64']) {
+  for (const lib of ['libc++_shared.so', 'libnux_capi.so', 'libnux_machine_capi.so', 'libnuxie_runtime_android.so']) {
+    assert(archiveFiles.includes(`jni/${abi}/${lib}`), `Missing jni/${abi}/${lib}`);
+  }
+}
 for (const library of archiveFiles.filter(path => /^jni\/(arm64-v8a|x86_64)\/.*\.so$/.test(path))) {
   const elf = execFileSync('unzip', ['-p', new URL(artifact, root).pathname, library], { maxBuffer: 64 * 1024 * 1024 });
   assert.equal(elf.subarray(0, 4).toString('hex'), '7f454c46', `${library}: expected ELF`);
@@ -38,5 +42,5 @@ assert(![...names].some(path => path.startsWith('examples/') || path.startsWith(
 for (const file of readdirSync(new URL('dist/', root))) if (file.endsWith('.js')) assert(names.has(`dist/${file}`));
 const api = await import('../dist/index.js');
 assert.equal(api.nuxie.getStatus().state, 'unconfigured');
-assert.deepEqual(Object.keys(api).sort(), ['NuxieError', 'NuxieProvider', 'nuxie', 'useFeature', 'useFeatures', 'useNuxie', 'useNuxieActivity', 'useNuxieAppAction', 'useNuxieStatus'].sort());
+assert.deepEqual(Object.keys(api).sort(), ['NuxieError', 'NuxieProvider', 'nuxie', 'useFeature', 'useFeatures', 'useNuxie', 'useNuxieAppAction', 'useNuxieFeatureChange', 'useNuxieStatus'].sort());
 console.log(`Package exports, server import, plugin, native digest/16 KiB alignment and ${packed.files.length} packed files verified.`);
