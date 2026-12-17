@@ -29,6 +29,7 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
   }
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var session: String? = null
+  private var standaloneEmitterToken: String? = null
   private var snapshotJob: Job? = null
   private var handledIntentKey: String? = null
   @Volatile private var hostResumed: Boolean = false
@@ -71,6 +72,9 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
     hostResumed = context.lifecycleState == LifecycleState.RESUMED
     context.addLifecycleEventListener(this)
     context.addActivityEventListener(activityEventListener)
+    standaloneEmitterToken = NuxStandaloneBridge.registerEmitter(context) { json ->
+      emitOnEvent(json)
+    }
   }
   override fun onHostResume() { hostResumed = true }
   override fun onHostPause() { hostResumed = false }
@@ -83,6 +87,8 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
     context.removeLifecycleEventListener(this)
     context.removeActivityEventListener(activityEventListener)
     latestIntent = null
+    standaloneEmitterToken?.let { NuxStandaloneBridge.unregisterEmitter(it) }
+    standaloneEmitterToken = null
     scope.launch {
       snapshotJob?.cancel(); purchases.cancelPending("runtime_invalidated")
       cachedBreakoutSessions.clear(); handledIntentKey = null
@@ -112,7 +118,15 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
           error.retryAfterMillis?.let { putDouble("retryAfterMs", it.toDouble()) }
         }
         promise.reject(error.code, error.message, error, info)
-      } catch (error: Exception) { promise.reject((error as? BridgeFailure)?.code ?: "nativeError", error.message, error) }
+      } catch (error: Exception) {
+        val code = when (error) {
+          is BridgeFailure -> error.code
+          is NuxBridgeFailure -> error.code
+          is ai.nuxie.nux.NuxError -> NuxStandaloneBridge.errorCodeAndMessage(error).first
+          else -> "nativeError"
+        }
+        promise.reject(code, error.message, error)
+      }
     }
   }
   override fun configure(configuration: String, promise: Promise) = run(promise) {
@@ -308,6 +322,45 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
   }
   override fun completePurchase(session: String, requestId: String, result: String, promise: Promise) = run(promise, session) { purchases.completePurchase(requestId, JSONObject(result).toMap()); null }
   override fun completeRestore(session: String, requestId: String, result: String, promise: Promise) = run(promise, session) { purchases.completeRestore(requestId, JSONObject(result).toMap()); null }
+
+  override fun nuxPreload(sourceJson: String, promise: Promise) = run(promise) {
+    NuxStandaloneBridge.preload(context, sourceJson); null
+  }
+  override fun nuxPresent(startPayloadJson: String, promise: Promise) = run(promise) {
+    NuxStandaloneBridge.present(context.currentActivity, startPayloadJson, standaloneEmitterToken); null
+  }
+  override fun nuxRegisterInlineSession(sessionId: String, promise: Promise) = run(promise) {
+    NuxStandaloneBridge.registerInlineSession(sessionId, standaloneEmitterToken); null
+  }
+  override fun nuxUpdateResources(sessionId: String, resourcesJson: String, promise: Promise) = run(promise) {
+    NuxStandaloneBridge.updateResources(sessionId, resourcesJson); null
+  }
+  override fun nuxSetColorScheme(sessionId: String, colorScheme: String, promise: Promise) = run(promise) {
+    NuxStandaloneBridge.setColorScheme(sessionId, colorScheme); null
+  }
+  override fun nuxUpdateHandlers(sessionId: String, handlersJson: String, promise: Promise) = run(promise) {
+    NuxStandaloneBridge.updateHandlers(sessionId, handlersJson); null
+  }
+  override fun nuxDismiss(sessionId: String, reason: String?, promise: Promise) = run(promise) {
+    NuxStandaloneBridge.dismiss(sessionId, reason); null
+  }
+  override fun nuxDisposeView(sessionId: String, promise: Promise) = run(promise) {
+    NuxStandaloneBridge.disposeView(sessionId); null
+  }
+  override fun nuxHandleBackPress(sessionId: String): Boolean =
+    NuxStandaloneBridge.handleBackPress(sessionId)
+  override fun completeNuxExternCall(requestId: String, resultJson: String, promise: Promise) = run(promise) {
+    NuxStandaloneBridge.completeExternCall(requestId, resultJson); null
+  }
+  override fun completeNuxStoreProduct(requestId: String, responseJson: String, promise: Promise) = run(promise) {
+    NuxStandaloneBridge.completeStoreProduct(requestId, responseJson); null
+  }
+  override fun completeNuxStoreHas(requestId: String, responseJson: String, promise: Promise) = run(promise) {
+    NuxStandaloneBridge.completeStoreHas(requestId, responseJson); null
+  }
+  override fun completeNuxStoreStatus(requestId: String, status: String, promise: Promise) = run(promise) {
+    NuxStandaloneBridge.completeStoreStatus(requestId, status); null
+  }
 }
 private class BridgeFailure(val code: String, message: String) : IllegalStateException(message)
 private fun FeatureAccess.toWire(): Map<String, Any?> = mapOf(

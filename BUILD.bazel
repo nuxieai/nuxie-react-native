@@ -12,7 +12,7 @@ js_test(name = "unit_tests", srcs = _sources + glob(["tests/**"], exclude = ["te
 
 exports_files(["pnpm-lock.yaml"])
 
-exports_files(["package.json", "NATIVE-PINS.json", "src/specs/NativeNuxie.ts"])
+exports_files(["package.json", "NATIVE-PINS.json", "src/specs/NativeNuxie.ts", "src/specs/NuxViewNativeComponent.ts"])
 alias(name = "ios_simulator_arm64", actual = "@apple_support//platforms:ios_sim_arm64")
 alias(name = "ios_simulator_x86_64", actual = "@apple_support//platforms:ios_x86_64")
 platform(name = "android_arm64", constraint_values = ["@platforms//os:android", "@platforms//cpu:arm64"])

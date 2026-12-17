@@ -14,5 +14,5 @@ Pod::Spec.new do |s|
   s.swift_version = '5.9'
   install_modules_dependencies(s)
   spm_dependency(s, url: pins['ios']['repository'],
-    requirement: { kind: 'revision', revision: pins['ios']['revision'] }, products: ['Nuxie'])
+    requirement: { kind: 'revision', revision: pins['ios']['revision'] }, products: ['Nux', 'Nuxie'])
 end

@@ -5,7 +5,7 @@ package(default_visibility = ["//visibility:public"])
 
 native_codegen(
     name = "codegen",
-    srcs = ["//:src/specs/NativeNuxie.ts"],
+    srcs = ["//:src/specs/NativeNuxie.ts", "//:src/specs/NuxViewNativeComponent.ts"],
     package = "//:package.json",
     platform = "android",
 )

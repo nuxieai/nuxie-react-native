@@ -123,10 +123,25 @@ export function fixture() {
     restorePurchases: async () => JSON.stringify({ type: 'noPurchases' }),
     completePurchase: async (...args) => record('completePurchase', ...args),
     completeRestore: async (...args) => record('completeRestore', ...args),
+    nuxPreload: async (...args) => record('nuxPreload', ...args),
+    nuxPresent: async (...args) => record('nuxPresent', ...args),
+    nuxRegisterInlineSession: async (...args) => record('nuxRegisterInlineSession', ...args),
+    nuxUpdateResources: async (...args) => record('nuxUpdateResources', ...args),
+    nuxSetColorScheme: async (...args) => record('nuxSetColorScheme', ...args),
+    nuxUpdateHandlers: async (...args) => record('nuxUpdateHandlers', ...args),
+    nuxDismiss: async (...args) => record('nuxDismiss', ...args),
+    nuxDisposeView: async (...args) => record('nuxDisposeView', ...args),
+    nuxHandleBackPress: (...args) => { record('nuxHandleBackPress', ...args); return false; },
+    completeNuxExternCall: async (...args) => record('completeNuxExternCall', ...args),
+    completeNuxStoreProduct: async (...args) => record('completeNuxStoreProduct', ...args),
+    completeNuxStoreHas: async (...args) => record('completeNuxStoreHas', ...args),
+    completeNuxStoreStatus: async (...args) => record('completeNuxStoreStatus', ...args),
     onEvent: listener => { listeners.add(listener); return { remove: () => { listeners.delete(listener); } }; },
   };
   return { module, calls, listeners, emit(name: string, payload: unknown, override = session) {
     for (const listener of listeners) listener(JSON.stringify({ session: override, name, payload }));
+  }, emitStandalone(name: string, payload: unknown) {
+    for (const listener of listeners) listener(JSON.stringify({ standalone: true, name, payload }));
   }, snapshot(snapshot: FeatureSnapshot) { this.emit('features', snapshot); } };
 }
 export const config = { apiKeys: { ios: 'pk-ios', android: 'pk-android' } } as const;

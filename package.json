@@ -62,7 +62,7 @@
   "react-native": "./src/index.ts",
   "codegenConfig": {
     "name": "NuxieSpec",
-    "type": "modules",
+    "type": "all",
     "jsSrcsDir": "src/specs",
     "android": {
       "javaPackageName": "ai.nuxie.reactnative"
@@ -70,6 +70,9 @@
     "ios": {
       "modulesProvider": {
         "Nuxie": "NuxieReactNative"
+      },
+      "componentProvider": {
+        "NuxView": "NuxViewComponentView"
       }
     }
   }
