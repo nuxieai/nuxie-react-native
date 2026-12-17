@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url';
 
 export function generate(manifest) {
   const config = JSON.parse(readFileSync(manifest.package, 'utf8')).codegenConfig;
-  if (config?.name !== 'NuxieSpec' || config.type !== 'modules' || config.android?.javaPackageName !== 'ai.nuxie.reactnative') {
-    throw new Error('The native action must use the authored NuxieSpec modules configuration');
+  if (config?.name !== 'NuxieSpec' || !['modules', 'all'].includes(config.type) || config.android?.javaPackageName !== 'ai.nuxie.reactnative') {
+    throw new Error('The native action must use the authored NuxieSpec configuration');
   }
   if (!['android', 'ios'].includes(manifest.platform)) throw new Error('Choose android or ios code generation');
   const inputRoot = dirname(resolve(manifest.dependencies));
@@ -70,6 +70,15 @@ export function generate(manifest) {
       const destination = resolve(manifest.java);
       mkdirSync(dirname(destination), { recursive: true });
       copyFileSync(generated, destination);
+    }
+    if (manifest.javaExtra) {
+      for (const [relativeSource, destinationPath] of Object.entries(manifest.javaExtra)) {
+        const generated = resolve(output, relativeSource);
+        if (!existsSync(generated)) throw new Error(`Official codegen did not produce ${relativeSource}`);
+        const destination = resolve(destinationPath);
+        mkdirSync(dirname(destination), { recursive: true });
+        copyFileSync(generated, destination);
+      }
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });

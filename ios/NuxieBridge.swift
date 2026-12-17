@@ -10,7 +10,18 @@ private let bridgeContract = 3
 
 @objc(NuxieBridge)
 public final class NuxieBridge: NSObject {
-  @objc public var emit: ((String) -> Void)?
+  @objc public var emit: ((String) -> Void)? {
+    didSet {
+      if let token = standaloneEmitterToken {
+        NuxStandaloneBridge.shared.unregisterEmitter(token)
+        standaloneEmitterToken = nil
+      }
+      if let emitter = emit {
+        standaloneEmitterToken = NuxStandaloneBridge.shared.registerEmitter(emitter)
+      }
+    }
+  }
+  private var standaloneEmitterToken: UUID?
   private var session: String?
   private var snapshotSubscription: AnyCancellable?
   private var cachedBreakoutSessions: [String: WebBreakoutSession] = [:]
@@ -24,6 +35,10 @@ public final class NuxieBridge: NSObject {
 
   @objc public func invalidate() {
     Task { @MainActor in
+      if let token = self.standaloneEmitterToken {
+        NuxStandaloneBridge.shared.unregisterEmitter(token)
+        self.standaloneEmitterToken = nil
+      }
       self.snapshotSubscription?.cancel()
       self.purchases.cancelPending()
       self.clearBreakoutCache()
@@ -46,10 +61,96 @@ public final class NuxieBridge: NSObject {
      "state": String(describing: value.state), "all": value.all.mapValues(featureAccessDictionary)]
   }
 
+  private static let standaloneMethods: Set<String> = [
+    "nuxPreload",
+    "nuxPresent",
+    "nuxRegisterInlineSession",
+    "nuxUpdateResources",
+    "nuxSetColorScheme",
+    "nuxUpdateHandlers",
+    "nuxDismiss",
+    "nuxDisposeView",
+    "completeNuxExternCall",
+    "completeNuxStoreProduct",
+    "completeNuxStoreHas",
+    "completeNuxStoreStatus",
+  ]
+
   @objc public func invoke(_ method: String, arguments: [String: Any],
     resolve: @escaping (Any?) -> Void, reject: @escaping (String, String, NSError?) -> Void) {
     Task { @MainActor in
       do {
+        if Self.standaloneMethods.contains(method) {
+          switch method {
+          case "nuxPreload":
+            try await NuxStandaloneBridge.shared.preload(sourceJson: try required(arguments, "sourceJson"))
+            resolve(nil)
+          case "nuxPresent":
+            try NuxStandaloneBridge.shared.present(
+              startPayloadJson: try required(arguments, "startPayloadJson"),
+              emitterToken: self.standaloneEmitterToken
+            )
+            resolve(nil)
+          case "nuxRegisterInlineSession":
+            NuxStandaloneBridge.shared.registerInlineSession(
+              sessionId: try required(arguments, "sessionId"),
+              emitterToken: self.standaloneEmitterToken
+            )
+            resolve(nil)
+          case "nuxUpdateResources":
+            try NuxStandaloneBridge.shared.updateResources(
+              sessionId: try required(arguments, "sessionId"),
+              resourcesJson: try required(arguments, "resourcesJson")
+            )
+            resolve(nil)
+          case "nuxSetColorScheme":
+            try NuxStandaloneBridge.shared.setColorScheme(
+              sessionId: try required(arguments, "sessionId"),
+              colorScheme: try required(arguments, "colorScheme")
+            )
+            resolve(nil)
+          case "nuxUpdateHandlers":
+            try NuxStandaloneBridge.shared.updateHandlers(
+              sessionId: try required(arguments, "sessionId"),
+              handlersJson: try required(arguments, "handlersJson")
+            )
+            resolve(nil)
+          case "nuxDismiss":
+            let reason = arguments["reason"] as? String
+            await NuxStandaloneBridge.shared.dismiss(sessionId: try required(arguments, "sessionId"), reason: reason)
+            resolve(nil)
+          case "nuxDisposeView":
+            NuxStandaloneBridge.shared.disposeView(sessionId: try required(arguments, "sessionId"))
+            resolve(nil)
+          case "completeNuxExternCall":
+            NuxStandaloneBridge.shared.completeExternCall(
+              requestId: try required(arguments, "requestId"),
+              resultJson: try required(arguments, "resultJson")
+            )
+            resolve(nil)
+          case "completeNuxStoreProduct":
+            NuxStandaloneBridge.shared.completeStoreProduct(
+              requestId: try required(arguments, "requestId"),
+              responseJson: try required(arguments, "responseJson")
+            )
+            resolve(nil)
+          case "completeNuxStoreHas":
+            NuxStandaloneBridge.shared.completeStoreHas(
+              requestId: try required(arguments, "requestId"),
+              responseJson: try required(arguments, "responseJson")
+            )
+            resolve(nil)
+          case "completeNuxStoreStatus":
+            NuxStandaloneBridge.shared.completeStoreStatus(
+              requestId: try required(arguments, "requestId"),
+              status: try required(arguments, "status")
+            )
+            resolve(nil)
+          default:
+            throw failure("invalidMethod", "Unsupported standalone bridge method")
+          }
+          return
+        }
         if method != "configure" && method != "canHandleWebClaimUrl" {
           guard Self.owner === self, let session = self.session, arguments["session"] as? String == session else {
             throw failure("sessionExpired", "Configure Nuxie in this JavaScript runtime before calling its API")
@@ -270,8 +371,13 @@ public final class NuxieBridge: NSObject {
           reject(webError.code, webError.message, nsError)
           return
         }
-        let error = error as NSError
-        reject(error.userInfo["code"] as? String ?? "nativeError", error.localizedDescription, error)
+        let nsError = error as NSError
+        if let code = nsError.userInfo["code"] as? String {
+          reject(code, nsError.localizedDescription, nsError)
+        } else {
+          let (nuxCode, nuxMessage) = NuxStandaloneBridge.errorCodeAndMessage(error)
+          reject(nuxCode == "nuxError" ? "nativeError" : nuxCode, nuxMessage, nsError)
+        }
       }
     }
   }

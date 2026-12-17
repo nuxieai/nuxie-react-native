@@ -24,6 +24,20 @@ export interface Spec extends TurboModule {
   restorePurchases(session: string): Promise<string>;
   completePurchase(session: string, requestId: string, result: string): Promise<void>;
   completeRestore(session: string, requestId: string, result: string): Promise<void>;
+  // Standalone zero-cloud Nux APIs (never require configure()).
+  nuxPreload(sourceJson: string): Promise<void>;
+  nuxPresent(startPayloadJson: string): Promise<void>;
+  nuxRegisterInlineSession(sessionId: string): Promise<void>;
+  nuxUpdateResources(sessionId: string, resourcesJson: string): Promise<void>;
+  nuxSetColorScheme(sessionId: string, colorScheme: string): Promise<void>;
+  nuxUpdateHandlers(sessionId: string, handlersJson: string): Promise<void>;
+  nuxDismiss(sessionId: string, reason: string | null): Promise<void>;
+  nuxDisposeView(sessionId: string): Promise<void>;
+  nuxHandleBackPress(sessionId: string): boolean;
+  completeNuxExternCall(requestId: string, resultJson: string): Promise<void>;
+  completeNuxStoreProduct(requestId: string, responseJson: string): Promise<void>;
+  completeNuxStoreHas(requestId: string, responseJson: string): Promise<void>;
+  completeNuxStoreStatus(requestId: string, status: string): Promise<void>;
   readonly onEvent: CodegenTypes.EventEmitter<string>;
 }
 

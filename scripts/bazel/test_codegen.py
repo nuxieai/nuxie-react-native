@@ -102,7 +102,7 @@ class CodegenLauncherTests(unittest.TestCase):
             manifest.write_text(json.dumps({"package": str(package)}))
             result = subprocess.run([node, str(runner), str(manifest)], text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("authored NuxieSpec modules configuration", result.stderr)
+            self.assertIn("authored NuxieSpec configuration", result.stderr)
 
 
 if __name__ == "__main__":

@@ -81,4 +81,43 @@ RCT_EXPORT_MODULE(Nuxie)
 - (void)completeRestore:(NSString *)session requestId:(NSString *)requestId result:(NSString *)result resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_nuxieBridge invoke:@"completeRestore" arguments:@{@"session": session ?: [NSNull null], @"requestId": requestId ?: [NSNull null], @"result": result ?: [NSNull null]} resolve:resolve reject:reject];
 }
+- (void)nuxPreload:(NSString *)sourceJson resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"nuxPreload" arguments:@{@"sourceJson": sourceJson ?: [NSNull null]} resolve:resolve reject:reject];
+}
+- (void)nuxPresent:(NSString *)startPayloadJson resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"nuxPresent" arguments:@{@"startPayloadJson": startPayloadJson ?: [NSNull null]} resolve:resolve reject:reject];
+}
+- (void)nuxRegisterInlineSession:(NSString *)sessionId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"nuxRegisterInlineSession" arguments:@{@"sessionId": sessionId ?: [NSNull null]} resolve:resolve reject:reject];
+}
+- (void)nuxUpdateResources:(NSString *)sessionId resourcesJson:(NSString *)resourcesJson resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"nuxUpdateResources" arguments:@{@"sessionId": sessionId ?: [NSNull null], @"resourcesJson": resourcesJson ?: [NSNull null]} resolve:resolve reject:reject];
+}
+- (void)nuxSetColorScheme:(NSString *)sessionId colorScheme:(NSString *)colorScheme resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"nuxSetColorScheme" arguments:@{@"sessionId": sessionId ?: [NSNull null], @"colorScheme": colorScheme ?: [NSNull null]} resolve:resolve reject:reject];
+}
+- (void)nuxUpdateHandlers:(NSString *)sessionId handlersJson:(NSString *)handlersJson resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"nuxUpdateHandlers" arguments:@{@"sessionId": sessionId ?: [NSNull null], @"handlersJson": handlersJson ?: [NSNull null]} resolve:resolve reject:reject];
+}
+- (void)nuxDismiss:(NSString *)sessionId reason:(NSString *)reason resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"nuxDismiss" arguments:@{@"sessionId": sessionId ?: [NSNull null], @"reason": reason ?: [NSNull null]} resolve:resolve reject:reject];
+}
+- (void)nuxDisposeView:(NSString *)sessionId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"nuxDisposeView" arguments:@{@"sessionId": sessionId ?: [NSNull null]} resolve:resolve reject:reject];
+}
+- (NSNumber *)nuxHandleBackPress:(NSString *)sessionId {
+  return @NO;
+}
+- (void)completeNuxExternCall:(NSString *)requestId resultJson:(NSString *)resultJson resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"completeNuxExternCall" arguments:@{@"requestId": requestId ?: [NSNull null], @"resultJson": resultJson ?: [NSNull null]} resolve:resolve reject:reject];
+}
+- (void)completeNuxStoreProduct:(NSString *)requestId responseJson:(NSString *)responseJson resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"completeNuxStoreProduct" arguments:@{@"requestId": requestId ?: [NSNull null], @"responseJson": responseJson ?: [NSNull null]} resolve:resolve reject:reject];
+}
+- (void)completeNuxStoreHas:(NSString *)requestId responseJson:(NSString *)responseJson resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"completeNuxStoreHas" arguments:@{@"requestId": requestId ?: [NSNull null], @"responseJson": responseJson ?: [NSNull null]} resolve:resolve reject:reject];
+}
+- (void)completeNuxStoreStatus:(NSString *)requestId status:(NSString *)status resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"completeNuxStoreStatus" arguments:@{@"requestId": requestId ?: [NSNull null], @"status": status ?: [NSNull null]} resolve:resolve reject:reject];
+}
 @end
