@@ -101,8 +101,9 @@ subsequent bridge checks verify that same local original receipt without fetchin
 or substituting products. iOS overrides must cover Debug simulator host architecture.
 Android requires Java 21, API/build-tools 36 and 37.0, NDK 29.0.14206865 plus
 27.1.12297006, CMake 3.22.1 and Node 24.14.1. Apple qualification additionally
-requires the owning provisioned Ruby/CocoaPods inputs and Xcode 26.6 at
-`~/Applications/Xcode-26.6.app`, preserving the existing Apple selection. `NATIVE-PINS.json` is unchanged.
+requires the owning provisioned Ruby/CocoaPods inputs and the host's active Xcode
+installation (preserving the runner's `xcode-select` selection without forcing a
+side-by-side `Xcode-26.6.app` override). `NATIVE-PINS.json` is unchanged.
 
 ## Qualification before activation or a ready PR
 

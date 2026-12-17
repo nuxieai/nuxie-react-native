@@ -75,7 +75,9 @@ if sys.argv[1:2] == ['scripts/check.mjs']: sys.exit(int(os.environ.get('CHECK_ST
                 build = next(item for item in commands if item['args'] == ['pnpm', '--ignore-workspace', 'run', 'build'])
                 self.assertLess(commands.index(prepared[0]), commands.index(build))
                 if selected == 'ios':
-                    self.assertEqual(checked['developerDir'], str(self.root / 'home/Applications/Xcode-26.6.app/Contents/Developer'))
+                    self.assertEqual(checked['developerDir'], os.environ.get('DEVELOPER_DIR'))
+                    ios_lane = next(lane for lane in renderer.pipeline({'NUXIE_CI_RUNNER_POLICY_VERSION': '2', 'NUXIE_SDK_SPLIT_LANES': '1'})['steps'] if lane['key'] == 'ios')
+                    self.assertNotIn('DEVELOPER_DIR', ios_lane['command'])
 
     def test_v2_unsplit_prepares_both_once_before_distribution_and_reuses_exact_products(self):
         lane = renderer.pipeline({'NUXIE_CI_RUNNER_POLICY_VERSION': '2', 'NUXIE_SDK_SPLIT_LANES': '0'})['steps'][0]

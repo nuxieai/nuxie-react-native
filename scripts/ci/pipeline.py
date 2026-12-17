@@ -104,7 +104,7 @@ def split_steps():
              'python3 scripts/prepare-native.py --platform android',
              'export NUXIE_NATIVE_PREPARED_ONLY=1',
              'corepack pnpm --ignore-workspace run build', *hosts, 'node scripts/check.mjs --platform android'], 90),
-        step(':apple: Bridge, bare and Expo iOS', 'ios', ['export DEVELOPER_DIR="$HOME/Applications/Xcode-26.6.app/Contents/Developer"',
+        step(':apple: Bridge, bare and Expo iOS', 'ios', [
              'export PATH="/opt/homebrew/opt/ruby/bin:$PATH"', 'python3 scripts/ci/toolchain.py --platform ios',
              *common, 'python3 scripts/prepare-native.py --platform ios',
              'export NUXIE_NATIVE_PREPARED_ONLY=1',
