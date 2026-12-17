@@ -31,7 +31,9 @@ one local test and bootstrap jobs 2. CI setup applies the installed Node heap
 budget through `NODE_OPTIONS` (4096 MiB Linux, 8192 MiB Mac). Its installed
 Gradle budget is one worker.
 V2 jobs disable Gradle daemons and project parallelism, set the daemon heap to
-2048 MiB and metaspace to 512 MiB, and run Kotlin compilation in process.
+1536 MiB (`-XX:+UseParallelGC`) and metaspace to 512 MiB, cap CMake parallel
+builds at 1, limit Linux glibc arenas (`MALLOC_ARENA_MAX=2`), and run Kotlin
+compilation in process.
 The worker ceiling is explicit for consumer commands and inherited by child
 producer/fixture commands through `GRADLE_OPTS`. These controls are based on
 [Gradle environment semantics](https://docs.gradle.org/current/userguide/build_environment.html)

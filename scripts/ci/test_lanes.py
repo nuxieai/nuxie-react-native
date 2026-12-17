@@ -51,8 +51,14 @@ class PipelineTests(unittest.TestCase):
                 for name in ('ANDROID_ARTIFACTS', 'IOS_ARTIFACTS', 'IOS_DEBUG_ARTIFACTS', 'IOS_RELEASE_ARTIFACTS'):
                     self.assertEqual(lane['env']['NUXIE_' + name], '')
                 self.assertIn('-Dorg.gradle.workers.max=1', lane['env']['GRADLE_OPTS'])
-                self.assertIn('-Xmx2048m', lane['env']['GRADLE_OPTS'])
+                self.assertIn('-Xmx1536m', lane['env']['GRADLE_OPTS'])
+                self.assertIn('-XX:+UseParallelGC', lane['env']['GRADLE_OPTS'])
                 self.assertIn('kotlin.compiler.execution.strategy=in-process', lane['env']['GRADLE_OPTS'])
+                self.assertEqual(lane['env']['CMAKE_BUILD_PARALLEL_LEVEL'], '1')
+                if apple:
+                    self.assertNotIn('MALLOC_ARENA_MAX', lane['env'])
+                else:
+                    self.assertEqual(lane['env']['MALLOC_ARENA_MAX'], '2')
                 self.assertEqual(lane['concurrency'], 1)
                 self.assertEqual(lane['concurrency_method'], 'eager')
                 self.assertEqual(lane['concurrency_group'], 'nuxie/physical/mac-m2' if apple else 'nuxie/physical/proxmox-heavy')
