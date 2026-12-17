@@ -18,7 +18,7 @@ export function fixture() {
   const module: Spec = {
     configure: async input => {
       record('configure', input); session = JSON.parse(input).session;
-      return JSON.stringify({ contract: 2, session, nativeVersion: '0.11.0', snapshot: empty });
+      return JSON.stringify({ contract: 3, session, nativeVersion: '0.11.0', snapshot: empty });
     },
     shutdown: async (...args) => record('shutdown', ...args),
     identify: async (...args) => record('identify', ...args),
@@ -27,6 +27,73 @@ export function fixture() {
     trigger: async (...args) => record('trigger', ...args),
     dismiss: async (...args) => record('dismiss', ...args),
     navigate: async (...args) => { record('navigate', ...args); return true; },
+    canHandleWebClaimUrl: async (url, options) => {
+      record('canHandleWebClaimUrl', url, options);
+      return url.includes('/r/') || url.includes('claim=');
+    },
+    handleDeepLink: async (attachedSession, url, options) => {
+      record('handleDeepLink', attachedSession, url, options);
+      if (!url.includes('/r/')) return JSON.stringify({ result: null });
+      return JSON.stringify({
+        result: {
+          status: 'redeemed',
+          outcome: 'folded_web_person',
+          kind: 'web_claim',
+          isBreakoutReturn: false,
+          personId: 'person_1',
+          verifiedEmail: 'alice@example.com',
+          stripeCustomerId: 'cus_123',
+          entitlements: { pro: true },
+          features: { pro: { active: true, unlimited: true, balance: null, endsAtMs: 1_800_000_000_000 } },
+          webContext: {
+            experienceId: 'exp_web_1',
+            productId: 'prod_yearly',
+            returnScreen: 'welcome',
+            quizAnswers: { goal: 'focus', streak: 7, pro: true },
+            attribution: { utm_source: 'meta' },
+            values: { plan: 'yearly' },
+          },
+          breakoutId: null,
+        },
+      });
+    },
+    handleIntent: async (attachedSession, options) => {
+      record('handleIntent', attachedSession, options);
+      return JSON.stringify({ result: null });
+    },
+    redeemWebClaim: async (attachedSession, token) => {
+      record('redeemWebClaim', attachedSession, token);
+      return JSON.stringify({
+        status: 'redeemed',
+        outcome: 'same_person',
+        kind: 'breakout_return',
+        isBreakoutReturn: true,
+        personId: 'person_1',
+        verifiedEmail: 'alice@example.com',
+        stripeCustomerId: 'cus_123',
+        entitlements: { pro: true },
+        features: { pro: { active: true, unlimited: false, balance: 10, endsAtMs: null } },
+        webContext: null,
+        breakoutId: 'brk_123',
+      });
+    },
+    prepareWebBreakout: async (attachedSession, request) => {
+      record('prepareWebBreakout', attachedSession, request);
+      return JSON.stringify({
+        breakoutId: 'brk_123',
+        entryUrl: 'https://demo.nuxie.app/b/brk_entry_123',
+        expiresAtMs: 1_800_000_600_000,
+      });
+    },
+    openWebBreakout: async (...args) => record('openWebBreakout', ...args),
+    startWebBreakout: async (attachedSession, request) => {
+      record('startWebBreakout', attachedSession, request);
+      return JSON.stringify({
+        breakoutId: 'brk_456',
+        entryUrl: 'https://demo.nuxie.app/b/brk_entry_456',
+        expiresAtMs: 1_800_000_900_000,
+      });
+    },
     hasFeature: async (_session, featureId, options) => {
       record('hasFeature', _session, featureId, options);
       return JSON.stringify(meter(featureId));

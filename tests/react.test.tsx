@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import React, { StrictMode } from 'react';
 import { act, create } from 'react-test-renderer';
 import type { ReactTestRenderer } from 'react-test-renderer';
-import { NuxieProvider, useFeature, useNuxieFeatureChange } from '../src/react-context';
+import { NuxieProvider, useFeature, useNuxieFeatureChange, useNuxieWebClaim } from '../src/react-context';
 import { createClient } from '../src/client';
 import { config, empty, fixture, meter } from './native-fixture';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -43,4 +43,44 @@ test('event hooks use the latest callback and unsubscribe on unmount', async () 
   native.emit('featureChange', change);
   await act(async () => tree.unmount()); native.emit('featureChange', change);
   expect(values).toEqual(['new']);
+});
+
+test('useNuxieWebClaim delivers redeemed claims and unsubscribes on unmount', async () => {
+  const native = fixture(), client = createClient(async () => ({ module: native.module, platform: 'ios' }));
+  await client.configure(config);
+  const claims: string[] = [];
+  function ClaimListener() {
+    useNuxieWebClaim(result => claims.push(result.kind));
+    return null;
+  }
+  let tree!: ReactTestRenderer;
+  await act(async () => { tree = create(<NuxieProvider client={client}><ClaimListener /></NuxieProvider>); });
+  native.emit('webClaimRedeemed', {
+    status: 'redeemed',
+    outcome: 'folded_web_person',
+    kind: 'web_claim',
+    isBreakoutReturn: false,
+    personId: 'p1',
+    verifiedEmail: null,
+    stripeCustomerId: null,
+    entitlements: { pro: true },
+    features: {},
+    webContext: null,
+    breakoutId: null,
+  });
+  await act(async () => tree.unmount());
+  native.emit('webClaimRedeemed', {
+    status: 'redeemed',
+    outcome: 'same_person',
+    kind: 'breakout_return',
+    isBreakoutReturn: true,
+    personId: 'p1',
+    verifiedEmail: null,
+    stripeCustomerId: null,
+    entitlements: {},
+    features: {},
+    webContext: null,
+    breakoutId: 'brk_1',
+  });
+  expect(claims).toEqual(['web_claim']);
 });

@@ -1,9 +1,20 @@
 import type { NativeBinding } from './native-module';
 import { NuxieError, asError } from './errors';
-import type { AppAction, FeatureAccess, FeatureChange, FeatureSnapshot, NuxieClient, NuxieConfiguration, NuxieStatus, PurchaseController, Unsubscribe } from './types';
+import type {
+  AppAction,
+  FeatureAccess,
+  FeatureChange,
+  FeatureSnapshot,
+  NuxieClient,
+  NuxieConfiguration,
+  NuxieStatus,
+  PurchaseController,
+  Unsubscribe,
+  WebClaimRedemptionResult,
+} from './types';
 import * as wire from './wire';
 
-const BRIDGE_CONTRACT = 2;
+const BRIDGE_CONTRACT = 3;
 const WRAPPER_VERSION = '0.11.0';
 const EMPTY = wire.frozen<FeatureSnapshot>({ state: 'unknown', all: {}, revision: '0', identityGeneration: '0' });
 const UNCONFIGURED = Object.freeze({ state: 'unconfigured' } as const);
@@ -21,8 +32,10 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
   let detach: Unsubscribe | undefined;
   let epoch = 0;
   let identityEpoch = 0;
+  let identityTransitions = 0;
   const statuses = new Set<() => void>(), snapshots = new Set<() => void>();
   const featureChanges = new Set<(value: FeatureChange) => void>(), actions = new Set<(value: AppAction) => void>();
+  const webClaims = new Set<(value: WebClaimRedemptionResult) => void>();
   const errors = new Set<(value: Error) => void>();
   const commerceRequests = new Set<string>();
   function report(error: unknown) { for (const listener of errors) { try { listener(asError(error)); } catch { /* Error reporting must not recurse. */ } } }
@@ -75,6 +88,14 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
         case 'features': publish(wire.snapshot(event.payload)); break;
         case 'featureChange': notify(featureChanges, wire.featureChange(event.payload)); break;
         case 'appAction': notify(actions, wire.action(event.payload)); break;
+        case 'webClaimRedeemed': {
+          if (stopping || status.state !== 'configured' || identityTransitions > 0) break;
+          const payload = wire.object(event.payload);
+          if (typeof payload.identityGeneration === 'string' && /^(0|[1-9]\d*)$/.test(payload.identityGeneration) &&
+            BigInt(payload.identityGeneration) < BigInt(features.identityGeneration)) break;
+          notify(webClaims, wire.webClaimRedemption(payload));
+          break;
+        }
         case 'purchase': case 'restore': void commerce(event.name, wire.object(event.payload), expectedSession).catch(report); break;
         default: wire.invalid('Unknown native event');
       }
@@ -138,15 +159,68 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
     async identify(customerId, options = {}) {
       wire.text(customerId, 'customerId'); const properties = wire.json(options);
       ++identityEpoch;
-      await invoke(c => c.module.identify(c.session, customerId, properties));
+      ++identityTransitions;
+      try {
+        await invoke(c => c.module.identify(c.session, customerId, properties));
+      } finally {
+        --identityTransitions;
+      }
     },
-    async reset() { ++identityEpoch; await invoke(c => c.module.reset(c.session)); },
+    async reset() {
+      ++identityEpoch;
+      ++identityTransitions;
+      try {
+        await invoke(c => c.module.reset(c.session));
+      } finally {
+        --identityTransitions;
+      }
+    },
     getDistinctId: () => invoke(async c => wire.string(wire.parse(await c.module.getIdentity(c.session)).distinctId), true),
     getAnonymousId: () => invoke(async c => wire.string(wire.parse(await c.module.getIdentity(c.session)).anonymousId), true),
     getIsIdentified: () => invoke(async c => wire.bool(wire.parse(await c.module.getIdentity(c.session)).isIdentified), true),
     async trigger(event, properties = {}) { wire.text(event, 'event'); const payload = wire.json(properties); await invoke(c => c.module.trigger(c.session, event, payload)); },
     dismiss: () => invoke(c => c.module.dismiss(c.session)),
     async navigate(url) { wire.text(url, 'url'); return invoke(async c => wire.bool(await c.module.navigate(c.session, url))); },
+    async canHandleWebClaimUrl(url, options) {
+      if (typeof url !== 'string') throw new NuxieError('invalidArgument', 'url must be a string');
+      const payload = wire.webClaimLinkOptions(options);
+      if (!url.trim()) return false;
+      try {
+        const resolved = binding ?? await load();
+        return wire.bool(await resolved.module.canHandleWebClaimUrl(url, payload));
+      } catch (error) { throw asError(error); }
+    },
+    async handleDeepLink(url, options) {
+      wire.text(url, 'url');
+      const payload = wire.webClaimLinkOptions(options);
+      return invoke(async c => {
+        const parsed = wire.parse(await c.module.handleDeepLink(c.session, url, payload));
+        return wire.nullable(parsed.result, wire.webClaimRedemption);
+      }, true);
+    },
+    async handleIntent(options) {
+      const payload = wire.webClaimLinkOptions(options);
+      return invoke(async c => {
+        const parsed = wire.parse(await c.module.handleIntent(c.session, payload));
+        return wire.nullable(parsed.result, wire.webClaimRedemption);
+      }, true);
+    },
+    async redeemWebClaim(token) {
+      wire.text(token, 'token');
+      return invoke(async c => wire.webClaimRedemption(wire.parse(await c.module.redeemWebClaim(c.session, token))), true);
+    },
+    async prepareWebBreakout(request) {
+      const payload = wire.webBreakoutRequest(request);
+      return invoke(async c => wire.webBreakoutSession(wire.parse(await c.module.prepareWebBreakout(c.session, payload))), true);
+    },
+    async openWebBreakout(breakoutSession) {
+      const payload = wire.webBreakoutSessionPayload(breakoutSession);
+      await invoke(c => c.module.openWebBreakout(c.session, payload), true);
+    },
+    async startWebBreakout(request) {
+      const payload = wire.webBreakoutRequest(request);
+      return invoke(async c => wire.webBreakoutSession(wire.parse(await c.module.startWebBreakout(c.session, payload))), true);
+    },
     async hasFeature(featureId, options = {}) {
       wire.text(featureId, 'featureId'); wire.positive(options.requiredBalance ?? 1);
       if (options.refresh !== undefined && typeof options.refresh !== 'boolean') throw new NuxieError('invalidArgument', 'refresh must be a boolean');
@@ -170,6 +244,7 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
     restorePurchases: () => invoke(async c => wire.restore(wire.parse(await c.module.restorePurchases(c.session))), true),
     onFeatureChange: listener => subscribe(featureChanges, listener),
     onAppAction: listener => subscribe(actions, listener),
+    onWebClaimRedeemed: listener => subscribe(webClaims, listener),
     onError: listener => subscribe(errors, listener),
     shutdown() {
       if (stopping) return stopping;
@@ -202,10 +277,14 @@ function normalize(config: NuxieConfiguration) {
   const experiencesEnabled = config.experiencesEnabled ?? true;
   const redactSensitiveData = config.redactSensitiveData ?? true;
   const testStoreEnabled = config.testStoreEnabled ?? false;
+  const webCheckoutRouting = config.webCheckoutRouting ?? 'experience_controlled';
   if (typeof experiencesEnabled !== 'boolean' || typeof redactSensitiveData !== 'boolean' || typeof testStoreEnabled !== 'boolean') {
     throw new NuxieError('invalidArgument', 'Boolean configuration options must be booleans');
   }
+  if (!['experience_controlled', 'prefer_web_breakout'].includes(webCheckoutRouting)) {
+    throw new NuxieError('invalidArgument', 'Invalid webCheckoutRouting mode');
+  }
   return { apiKeys: { ios: wire.text(config.apiKeys.ios, 'iOS API key'), android: wire.text(config.apiKeys.android, 'Android API key') },
-    environment, logLevel, experiencesEnabled, redactSensitiveData, testStoreEnabled,
+    environment, logLevel, experiencesEnabled, redactSensitiveData, testStoreEnabled, webCheckoutRouting,
     purchaseHandlingMode: config.billing?.mode === 'native' ? config.billing.handling ?? 'full' : 'full', externalBilling: config.billing?.mode === 'external' };
 }

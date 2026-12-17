@@ -111,7 +111,7 @@ def ios_build(receipt, root, files):
     machine_frameworks = set()
     lines = [
         'load("@rules_apple//apple:apple.bzl", "apple_dynamic_framework_import", "apple_static_xcframework_import")\n',
-        'load("@rules_apple//apple:resources.bzl", "apple_bundle_import")\n',
+        'load("@rules_apple//apple:resources.bzl", "apple_bundle_import", "apple_resource_group")\n',
         'load("@rules_cc//cc:cc_library.bzl", "cc_library")\n',
         'load("@rules_swift//swift:swift.bzl", "swift_import")\n',
         'package(default_visibility = ["//visibility:public"])\n',
@@ -123,7 +123,7 @@ def ios_build(receipt, root, files):
         if platform not in {"ios-device", "ios-simulator", "macos"} or configuration not in {"Debug", "Release"}:
             raise ValueError("Unsupported prepared iOS platform or configuration")
         swift_deps = product["swiftDependencies"]
-        if product["module"] != "Nuxie" or swift_deps not in (["Nux"], ["Nux", "NuxMachine"]):
+        if product["module"] != "Nuxie" or swift_deps not in (["NuxEngine", "Nux"], ["NuxEngine", "Nux", "NuxMachine"]):
             raise ValueError("Unexpected prepared SDK Swift module dependencies")
         has_machine = "NuxMachine" in swift_deps
         if has_machine and platform == "macos":
@@ -136,9 +136,11 @@ def ios_build(receipt, root, files):
         prefix = platform.replace("-", "_") + "_" + configuration.lower()
         framework_files = directory_references(product["framework"], files)
         bundles = product["resourceBundles"]
-        if len(bundles) != 1 or PurePosixPath(bundles[0]).name != "Nuxie_Nuxie.bundle":
-            raise ValueError("An iOS product must carry its Nuxie_Nuxie.bundle")
-        lines.append(rule("apple_bundle_import", name=prefix + "_resources", bundle_imports=directory_references(bundles[0], files)))
+        if [PurePosixPath(b).name for b in bundles] != ["Nuxie_Nuxie.bundle", "Nuxie_NuxEngine.bundle"]:
+            raise ValueError("An iOS product must carry Nuxie_Nuxie.bundle and Nuxie_NuxEngine.bundle")
+        lines.append(rule("apple_bundle_import", name=prefix + "_sdk_resources", bundle_imports=directory_references(bundles[0], files)))
+        lines.append(rule("apple_bundle_import", name=prefix + "_engine_resources", bundle_imports=directory_references(bundles[1], files)))
+        lines.append(rule("apple_resource_group", name=prefix + "_resources", resources=[":" + prefix + "_sdk_resources", ":" + prefix + "_engine_resources"]))
         native_deps = product["nativeDependencies"]
         expected_native = ["NuxC", "NuxMachineC"] if has_machine else ["NuxC"]
         if [item.get("module") for item in native_deps] != expected_native:
@@ -205,20 +207,22 @@ def ios_build(receipt, root, files):
                 for item in (*product["staticLibraries"], *product["swiftModules"])
             ):
                 raise ValueError("Unexpected NuxMachine artifact for non-machine architecture: " + architecture)
-            arch_modules = ("Nux", "NuxMachine", "Nuxie") if arch_has_machine else ("Nux", "Nuxie")
+            arch_modules = ("NuxEngine", "NuxMachine", "Nux", "Nuxie") if arch_has_machine else ("NuxEngine", "Nux", "Nuxie")
             for module in arch_modules:
                 archives = [item for item in product["staticLibraries"] if item["module"] == module and item["architecture"] == architecture]
                 modules = [item for item in product["swiftModules"] if item["module"] == module and item["architecture"] == architecture]
                 if len(archives) != 1 or len(modules) != 1:
-                    raise ValueError("Each architecture must have exactly one " + module + " archive and Swift module")
+                    raise ValueError("Each architecture must have one " + module + " archive and Swift module")
                 module_file = file_reference(modules[0]["path"], files)
                 archive_file = file_reference(archives[0]["path"], files)
-                if module == "Nux":
+                if module == "NuxEngine":
                     dependencies = [":runtime"]
                 elif module == "NuxMachine":
-                    dependencies = [":" + name + "_Nux", ":machine"]
+                    dependencies = [":" + name + "_NuxEngine", ":machine"]
+                elif module == "Nux":
+                    dependencies = [":" + name + "_NuxEngine"] + ([":" + name + "_NuxMachine"] if arch_has_machine else [])
                 else:
-                    dependencies = [":" + name + "_Nux"] + ([":" + name + "_NuxMachine"] if arch_has_machine else [])
+                    dependencies = [":" + name + "_NuxEngine", ":" + name + "_Nux"] + ([":" + name + "_NuxMachine"] if arch_has_machine else [])
                 if module == "Nuxie":
                     swift_headers = [item for item in product["swiftHeaders"] if item["module"] == module and item["architecture"] == architecture]
                     if len(swift_headers) != 1:
@@ -227,13 +231,16 @@ def ios_build(receipt, root, files):
                     lines.append(rule("cc_library", name=name + "_headers", hdrs=[header], includes=[str(PurePosixPath(header).parent)], target_compatible_with=constraints))
                     dependencies.append(":" + name + "_headers")
                 lines.append(rule("swift_import", name=name + "_" + module, module_name=module, swiftmodule=module_file, archives=[archive_file], deps=dependencies, data=[":" + prefix + "_resources"], target_compatible_with=constraints))
-                if module == "Nux":
+                if module == "NuxEngine":
                     # The dynamic SDK already links its runtime. Preserve its
                     # compile imports without linking the static archives again.
-                    lines.append(rule("swift_import", name=name + "_runtime_compile", module_name=module, swiftmodule=module_file, deps=[":" + prefix + "_native_headers"], target_compatible_with=constraints))
+                    lines.append(rule("swift_import", name=name + "_engine_compile", module_name=module, swiftmodule=module_file, deps=[":" + prefix + "_native_headers"], target_compatible_with=constraints))
                 elif module == "NuxMachine":
-                    lines.append(rule("swift_import", name=name + "_machine_compile", module_name=module, swiftmodule=module_file, deps=[":" + name + "_runtime_compile", ":" + prefix + "_machine_headers"], target_compatible_with=constraints))
-            framework_deps = [":" + name + "_runtime_compile"] + ([":" + name + "_machine_compile"] if arch_has_machine else [])
+                    lines.append(rule("swift_import", name=name + "_machine_compile", module_name=module, swiftmodule=module_file, deps=[":" + name + "_engine_compile", ":" + prefix + "_machine_headers"], target_compatible_with=constraints))
+                elif module == "Nux":
+                    nux_compile_deps = [":" + name + "_engine_compile"] + ([":" + name + "_machine_compile"] if arch_has_machine else [])
+                    lines.append(rule("swift_import", name=name + "_runtime_compile", module_name=module, swiftmodule=module_file, deps=nux_compile_deps, target_compatible_with=constraints))
+            framework_deps = [":" + name + "_engine_compile", ":" + name + "_runtime_compile"] + ([":" + name + "_machine_compile"] if arch_has_machine else [])
             lines.append(rule("apple_dynamic_framework_import", name=name + "_framework", framework_imports=framework_files, deps=framework_deps, target_compatible_with=constraints))
             for mode in (["opt"] if configuration == "Release" else ["dbg", "fastbuild"]):
                 setting = name + "_" + mode

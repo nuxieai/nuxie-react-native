@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useSyncExternalStore } from 'react';
 import type { PropsWithChildren } from 'react';
-import type { AppAction, FeatureChange, FeatureSelection, NuxieClient, NuxieConfiguration } from './types';
+import type { AppAction, FeatureChange, FeatureSelection, NuxieClient, NuxieConfiguration, WebClaimRedemptionResult } from './types';
 import { nuxie } from './singleton';
 const Context = createContext<NuxieClient>(nuxie);
 export interface NuxieProviderProps extends PropsWithChildren {
@@ -8,13 +8,16 @@ export interface NuxieProviderProps extends PropsWithChildren {
   configuration?: NuxieConfiguration;
   onFeatureChange?: (change: FeatureChange) => void;
   onAppAction?: (action: AppAction) => void;
+  onWebClaimRedeemed?: (result: WebClaimRedemptionResult) => void;
   onError?: (error: Error) => void;
 }
 export function NuxieProvider({ client = nuxie, configuration, children, ...handlers }: NuxieProviderProps) {
   const current = useRef(handlers); current.current = handlers;
   useEffect(() => {
     const off = [client.onFeatureChange(v => current.current.onFeatureChange?.(v)),
-      client.onAppAction(v => current.current.onAppAction?.(v)), client.onError(v => current.current.onError?.(v))];
+      client.onAppAction(v => current.current.onAppAction?.(v)),
+      client.onWebClaimRedeemed(v => current.current.onWebClaimRedeemed?.(v)),
+      client.onError(v => current.current.onError?.(v))];
     return () => off.forEach(unsubscribe => unsubscribe());
   }, [client]);
   useEffect(() => {
@@ -44,4 +47,8 @@ export function useNuxieFeatureChange(handler: (change: FeatureChange) => void) 
 export function useNuxieAppAction(handler: (action: AppAction) => void) {
   const client = useNuxie(), current = useRef(handler); current.current = handler;
   useEffect(() => client.onAppAction(value => current.current(value)), [client]);
+}
+export function useNuxieWebClaim(handler: (result: WebClaimRedemptionResult) => void) {
+  const client = useNuxie(), current = useRef(handler); current.current = handler;
+  useEffect(() => client.onWebClaimRedeemed(value => current.current(value)), [client]);
 }
