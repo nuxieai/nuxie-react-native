@@ -78,6 +78,17 @@ if sdk == 'ios':
         self.assertEqual(invocation['machine_use_local'], '0')
         self.assertFalse((self.upstream / '.native').exists())
 
+    def test_v2_policy_prepares_pinned_clean_checkout_without_qualification_file(self):
+        with patch.dict(os.environ, {'NUXIE_CI_RUNNER_POLICY_VERSION': '2', 'NUX_RUNTIME_USE_LOCAL': '1', 'NUX_MACHINE_USE_LOCAL': '1'}):
+            result = prepare(self.root, ['android'])
+        source = self.root / '.native/android'
+        self.assertEqual(self.git('rev-parse', 'HEAD', cwd=source).strip(), self.revision)
+        self.assertTrue(result['android'].is_file())
+        invocation = json.loads((self.root / '.native/artifacts/android/invocation.json').read_text())
+        self.assertEqual(invocation['runtime_use_local'], '0')
+        self.assertEqual(invocation['machine_use_local'], '0')
+        self.assertFalse((source / 'scripts/bazel/__pycache__').exists())
+
     def test_modified_native_source_is_preserved(self):
         (self.root / '.native').mkdir()
         source, _ = checkout(self.root, 'android', self.pin)

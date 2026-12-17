@@ -16,7 +16,7 @@ export function check(platform = 'all', run = (command, args) => {
   if (result.status !== 0) throw new Error(`${command} failed with status ${result.status}`);
 }, phase = false) {
   if (!['portable', 'android', 'ios', 'all'].includes(platform)) throw new Error('Select portable, android, ios or all');
-  if (!phase || platform === 'portable') for (const task of ['lint', 'typecheck', 'typecheck:examples', 'test', 'build']) {
+  if (!phase || platform === 'portable') for (const task of ['lint', 'typecheck', 'build', 'typecheck:examples', 'test']) {
     run('pnpm', ['--ignore-workspace', 'run', task]);
   }
   if (platform === 'portable') return;

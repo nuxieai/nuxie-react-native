@@ -64,16 +64,40 @@ def native_artifacts():
     return ['android/maven/**/*', '.native/artifacts/**/*', 'examples/*/android/app/build/reports/**/*']
 
 
+def android_sdk_provision():
+    return (
+        'if ! python3 scripts/ci/toolchain.py --platform android >/dev/null 2>&1; then\n'
+        '  sdkmanager="${ANDROID_HOME:-}/cmdline-tools/latest/bin/sdkmanager"\n'
+        '  if [[ ! -x "$sdkmanager" ]]; then\n'
+        '    sdkmanager=""\n'
+        '    for candidate in "${ANDROID_HOME:-}"/cmdline-tools/*/bin/sdkmanager; do\n'
+        '      if [[ -x "$candidate" ]]; then sdkmanager="$candidate"; break; fi\n'
+        '    done\n'
+        '    if [[ -z "$sdkmanager" ]] && command -v sdkmanager >/dev/null 2>&1; then\n'
+        '      sdkmanager="$(command -v sdkmanager)"\n'
+        '    fi\n'
+        '  fi\n'
+        '  if [[ -n "$sdkmanager" ]]; then\n'
+        '    { yes || true; } | "$sdkmanager" --sdk_root="${ANDROID_HOME:-}" '
+        '"platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865" '
+        '"platforms;android-37.0" "build-tools;37.0.0" "ndk;27.1.12297006" '
+        '"cmake;3.22.1"\n'
+        '  fi\n'
+        'fi'
+    )
+
+
 def split_steps():
     common = ['corepack pnpm --ignore-workspace install --frozen-lockfile']
     hosts = ['(cd examples/bare && corepack pnpm --ignore-workspace install --frozen-lockfile)',
              '(cd examples/expo && corepack pnpm --ignore-workspace install --frozen-lockfile)']
     return [
         step(':react: Portable JS contracts', 'portable', ['python3 scripts/ci/toolchain.py --platform portable', *common,
+             'corepack pnpm --ignore-workspace run build', hosts[0],
              'node scripts/check.mjs --platform portable'], 60),
         step(':android: Bridges, npm package, bare and Expo Android', 'android', [
-             'python3 scripts/ci/toolchain.py --platform android', 'export ANDROID_SDK_ROOT="$ANDROID_HOME"',
-             'export PATH="$JAVA_HOME/bin:$PATH"', *common,
+             'export ANDROID_SDK_ROOT="$ANDROID_HOME"', 'export PATH="$JAVA_HOME/bin:$PATH"',
+             android_sdk_provision(), 'python3 scripts/ci/toolchain.py --platform android', *common,
              # Publish the package output before installing file: consumers.
              'python3 scripts/prepare-native.py --platform android',
              'export NUXIE_NATIVE_PREPARED_ONLY=1',
