@@ -75,7 +75,7 @@ with open(os.environ['COMMAND_LOG'], 'a') as output:
     def test_portable_cli_never_calls_native_package_or_hosts(self):
         result, commands = self.check('portable')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual([entry['args'][-1] for entry in commands], ['lint', 'typecheck', 'typecheck:examples', 'test', 'build'])
+        self.assertEqual([entry['args'][-1] for entry in commands], ['lint', 'typecheck', 'build', 'typecheck:examples', 'test'])
         self.assertTrue(all(entry['command'] == 'pnpm' for entry in commands))
 
     def test_android_cli_preserves_package_and_both_consumers_without_apple(self):
