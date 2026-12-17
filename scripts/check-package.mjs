@@ -42,5 +42,5 @@ assert(![...names].some(path => path.startsWith('examples/') || path.startsWith(
 for (const file of readdirSync(new URL('dist/', root))) if (file.endsWith('.js')) assert(names.has(`dist/${file}`));
 const api = await import('../dist/index.js');
 assert.equal(api.nuxie.getStatus().state, 'unconfigured');
-assert.deepEqual(Object.keys(api).sort(), ['NuxieError', 'NuxieProvider', 'nuxie', 'useFeature', 'useFeatures', 'useNuxie', 'useNuxieAppAction', 'useNuxieFeatureChange', 'useNuxieStatus'].sort());
+assert.deepEqual(Object.keys(api).sort(), ['NuxieError', 'NuxieProvider', 'WebFunnelError', 'nuxie', 'useFeature', 'useFeatures', 'useNuxie', 'useNuxieAppAction', 'useNuxieFeatureChange', 'useNuxieStatus', 'useNuxieWebClaim'].sort());
 console.log(`Package exports, server import, plugin, native digest/16 KiB alignment and ${packed.files.length} packed files verified.`);

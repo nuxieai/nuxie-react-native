@@ -42,6 +42,27 @@ RCT_EXPORT_MODULE(Nuxie)
 - (void)navigate:(NSString *)session url:(NSString *)url resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_nuxieBridge invoke:@"navigate" arguments:@{@"session": session ?: [NSNull null], @"url": url ?: [NSNull null]} resolve:resolve reject:reject];
 }
+- (void)canHandleWebClaimUrl:(NSString *)url options:(NSString *)options resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"canHandleWebClaimUrl" arguments:@{@"url": url ?: [NSNull null], @"options": options ?: [NSNull null]} resolve:resolve reject:reject];
+}
+- (void)handleDeepLink:(NSString *)session url:(NSString *)url options:(NSString *)options resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"handleDeepLink" arguments:@{@"session": session ?: [NSNull null], @"url": url ?: [NSNull null], @"options": options ?: [NSNull null]} resolve:resolve reject:reject];
+}
+- (void)handleIntent:(NSString *)session options:(NSString *)options resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"handleIntent" arguments:@{@"session": session ?: [NSNull null], @"options": options ?: [NSNull null]} resolve:resolve reject:reject];
+}
+- (void)redeemWebClaim:(NSString *)session token:(NSString *)token resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"redeemWebClaim" arguments:@{@"session": session ?: [NSNull null], @"token": token ?: [NSNull null]} resolve:resolve reject:reject];
+}
+- (void)prepareWebBreakout:(NSString *)session request:(NSString *)request resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"prepareWebBreakout" arguments:@{@"session": session ?: [NSNull null], @"request": request ?: [NSNull null]} resolve:resolve reject:reject];
+}
+- (void)openWebBreakout:(NSString *)session breakoutSession:(NSString *)breakoutSession resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"openWebBreakout" arguments:@{@"session": session ?: [NSNull null], @"breakoutSession": breakoutSession ?: [NSNull null]} resolve:resolve reject:reject];
+}
+- (void)startWebBreakout:(NSString *)session request:(NSString *)request resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"startWebBreakout" arguments:@{@"session": session ?: [NSNull null], @"request": request ?: [NSNull null]} resolve:resolve reject:reject];
+}
 - (void)hasFeature:(NSString *)session featureId:(NSString *)featureId options:(NSString *)options resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_nuxieBridge invoke:@"hasFeature" arguments:@{@"session": session ?: [NSNull null], @"featureId": featureId ?: [NSNull null], @"options": options ?: [NSNull null]} resolve:resolve reject:reject];
 }

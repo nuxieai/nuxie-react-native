@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { createClient } from '../src/client';
+import { WebFunnelError } from '../src/errors';
 import { config, deferred, empty, fixture, meter } from './native-fixture';
 
 function harness() { const native = fixture(); return { native, client: createClient(async () => ({ module: native.module, platform: 'ios' })) }; }
@@ -15,7 +16,7 @@ describe('client lifecycle', () => {
     const status = client.getStatus();
     expect(status.state).toBe('configured');
     if (status.state === 'configured') {
-      expect(status.versions).toEqual({ wrapper: '0.11.0', native: '0.11.0', contract: 2 });
+      expect(status.versions).toEqual({ wrapper: '0.11.0', native: '0.11.0', contract: 3 });
     }
     await expect(client.configure({ ...config, environment: 'development' })).rejects.toMatchObject({ code: 'alreadyConfigured' });
   });
@@ -26,7 +27,7 @@ describe('client lifecycle', () => {
     expect(configured.experiencesEnabled).toBe(false);
     expect(configured.redactSensitiveData).toBe(false);
     expect(configured.testStoreEnabled).toBe(true);
-    expect(configured.contract).toBe(2);
+    expect(configured.contract).toBe(3);
   });
   test('subscribes before native startup, fences initial snapshot behind newer event', async () => {
     const { native, client } = harness(), configure = native.module.configure;
@@ -189,4 +190,110 @@ test('an external completion from an old session cannot settle a new native requ
   result.resolve({ type: 'restored' });
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(native.calls.filter(c => c.method === 'completeRestore')).toHaveLength(0);
+});
+
+describe('Web Funnel and Breakout APIs', () => {
+  test('canHandleWebClaimUrl works before configure and forwards custom query param', async () => {
+    const { native, client } = harness();
+    expect(await client.canHandleWebClaimUrl('https://demo.nuxie.app/r/tok_123')).toBe(true);
+    expect(await client.canHandleWebClaimUrl('https://demo.nuxie.app/home', { claimQueryParameter: 'nuxie_claim' })).toBe(false);
+    expect(await client.canHandleWebClaimUrl('   ')).toBe(false);
+    expect(native.calls.filter(c => c.method === 'canHandleWebClaimUrl')).toHaveLength(2);
+  });
+
+  test('forwards webCheckoutRouting configuration option', async () => {
+    const { native, client } = harness();
+    await client.configure({ ...config, webCheckoutRouting: 'prefer_web_breakout' });
+    const configured = JSON.parse(String(native.calls[0]?.args[0]));
+    expect(configured.webCheckoutRouting).toBe('prefer_web_breakout');
+  });
+
+  test('handleDeepLink, handleIntent, redeemWebClaim, prepare/open/startWebBreakout round-trip cleanly', async () => {
+    const { native, client } = harness();
+    await client.configure(config);
+
+    const noClaim = await client.handleDeepLink('https://demo.nuxie.app/home');
+    expect(noClaim).toBeNull();
+
+    const redeemed = await client.handleDeepLink('https://demo.nuxie.app/r/tok_abc');
+    expect(redeemed?.status).toBe('redeemed');
+    expect(redeemed?.isBreakoutReturn).toBe(false);
+    expect(redeemed?.webContext?.quizAnswers).toEqual({ goal: 'focus', streak: 7, pro: true });
+    expect(Object.isFrozen(redeemed)).toBe(true);
+
+    expect(await client.handleIntent({ claimQueryParameter: 'claim' })).toBeNull();
+
+    const breakoutClaim = await client.redeemWebClaim('tok_breakout_123');
+    expect(breakoutClaim.isBreakoutReturn).toBe(true);
+    expect(breakoutClaim.breakoutId).toBe('brk_123');
+
+    const prepared = await client.prepareWebBreakout({
+      experienceId: 'exp_paywall',
+      productId: 'price_yearly',
+      screenState: { plan: 'yearly', discount: 40, annual: true },
+      customerEmail: 'alice@example.com',
+    });
+    expect(prepared).toEqual({
+      breakoutId: 'brk_123',
+      entryUrl: 'https://demo.nuxie.app/b/brk_entry_123',
+      expiresAtMs: 1_800_000_600_000,
+    });
+    await client.openWebBreakout(prepared);
+    const started = await client.startWebBreakout({ experienceId: 'exp_paywall', productId: 'price_yearly' });
+    expect(started.breakoutId).toBe('brk_456');
+
+    const received: unknown[] = [];
+    const off = client.onWebClaimRedeemed(value => received.push(value));
+    native.emit('webClaimRedeemed', breakoutClaim);
+    expect(received).toEqual([breakoutClaim]);
+    native.emit('features', { state: 'ready', identityGeneration: '2', revision: '1', all: {} });
+    // Stale identity generation (< 2) is dropped
+    native.emit('webClaimRedeemed', { ...breakoutClaim, identityGeneration: '1' });
+    expect(received).toHaveLength(1);
+    // Current identity generation is delivered
+    native.emit('webClaimRedeemed', { ...breakoutClaim, identityGeneration: '2' });
+    expect(received).toHaveLength(2);
+    // Suppressed while identify is in flight
+    let releaseIdentify!: () => void;
+    native.module.identify = () => new Promise<void>(resolve => { releaseIdentify = resolve; });
+    const pendingIdentify = client.identify('user_2');
+    native.emit('webClaimRedeemed', { ...breakoutClaim, identityGeneration: '2' });
+    expect(received).toHaveLength(2);
+    releaseIdentify();
+    await pendingIdentify;
+    off();
+    native.emit('webClaimRedeemed', { ...breakoutClaim, identityGeneration: '2' });
+    expect(received).toHaveLength(2);
+  });
+
+  test('maps structured native WebFunnelError userInfo to WebFunnelError instance', async () => {
+    const { native, client } = harness();
+    await client.configure(config);
+    native.module.redeemWebClaim = async () => {
+      const err = new Error('Claim expired') as Error & { code?: string; userInfo?: Record<string, unknown> };
+      err.code = 'claim_expired';
+      err.userInfo = {
+        isWebFunnelError: true,
+        code: 'claim_expired',
+        message: 'Claim expired',
+        statusCode: 410,
+        manageUrl: 'https://demo.nuxie.app/manage',
+        retryAfterMs: 2500,
+        isRetryable: false,
+      };
+      throw err;
+    };
+    try {
+      await client.redeemWebClaim('tok_expired');
+      expect.unreachable('should have thrown WebFunnelError');
+    } catch (error) {
+      expect(error).toBeInstanceOf(WebFunnelError);
+      const webErr = error as WebFunnelError;
+      expect(webErr.code).toBe('claim_expired');
+      expect(webErr.statusCode).toBe(410);
+      expect(webErr.manageUrl).toBe('https://demo.nuxie.app/manage');
+      expect(webErr.retryAfterMs).toBe(2500);
+      expect(webErr.isRetryable).toBe(false);
+    }
+  });
 });
