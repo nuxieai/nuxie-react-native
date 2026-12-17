@@ -195,10 +195,13 @@ test('an external completion from an old session cannot settle a new native requ
 describe('Web Funnel and Breakout APIs', () => {
   test('canHandleWebClaimUrl works before configure and forwards custom query param', async () => {
     const { native, client } = harness();
-    expect(await client.canHandleWebClaimUrl('https://demo.nuxie.app/r/tok_123')).toBe(true);
-    expect(await client.canHandleWebClaimUrl('https://demo.nuxie.app/home', { claimQueryParameter: 'nuxie_claim' })).toBe(false);
+    expect(await client.canHandleWebClaimUrl('https://demo.nuxie.app/r/abcdefghijklmnop')).toBe(true);
+    expect(await client.canHandleWebClaimUrl('https://demo.nuxie.app/welcome?custom_claim=abcdefghijklmnop', { claimQueryParameter: 'custom_claim' })).toBe(true);
+    expect(await client.canHandleWebClaimUrl('https://demo.nuxie.app/home', { claimQueryParameter: 'custom_claim' })).toBe(false);
     expect(await client.canHandleWebClaimUrl('   ')).toBe(false);
-    expect(native.calls.filter(c => c.method === 'canHandleWebClaimUrl')).toHaveLength(2);
+    const forwarded = native.calls.filter(c => c.method === 'canHandleWebClaimUrl');
+    expect(forwarded).toHaveLength(3);
+    expect(JSON.parse(String(forwarded[1]?.args[1]))).toEqual({ claimQueryParameter: 'custom_claim' });
   });
 
   test('forwards webCheckoutRouting configuration option', async () => {
@@ -261,9 +264,43 @@ describe('Web Funnel and Breakout APIs', () => {
     expect(received).toHaveLength(2);
     releaseIdentify();
     await pendingIdentify;
-    off();
+    // Still dropped AFTER identify resolves until features.identityGeneration advances (async Android queue)
     native.emit('webClaimRedeemed', { ...breakoutClaim, identityGeneration: '2' });
     expect(received).toHaveLength(2);
+    // Delivered once generation advances to 3
+    native.emit('features', { state: 'ready', identityGeneration: '3', revision: '1', all: {} });
+    native.emit('webClaimRedeemed', { ...breakoutClaim, identityGeneration: '3' });
+    expect(received).toHaveLength(3);
+    off();
+    native.emit('webClaimRedeemed', { ...breakoutClaim, identityGeneration: '3' });
+    expect(received).toHaveLength(3);
+
+    // Same-customer property-only identify does not abort an in-flight startWebBreakout
+    let releaseStart!: (value: string) => void;
+    native.module.startWebBreakout = () => new Promise<string>(resolve => { releaseStart = resolve; });
+    native.module.identify = async () => undefined;
+    const inflightStart = client.startWebBreakout({ experienceId: 'exp_paywall', productId: 'price_yearly' });
+    await client.identify('user_2', { properties: { plan: 'pro' } });
+    releaseStart(JSON.stringify({ breakoutId: 'brk_same_user', entryUrl: 'https://demo.nuxie.app/b/brk_same_user', expiresAtMs: 1_800_000_900_000 }));
+    expect((await inflightStart).breakoutId).toBe('brk_same_user');
+
+    // Rejected WebFunnelError from previous customer becomes staleOperation after customer switch
+    let rejectClaim!: (error: Error) => void;
+    native.module.redeemWebClaim = () => new Promise<string>((_resolve, reject) => { rejectClaim = reject; });
+    const inflightClaim = client.redeemWebClaim('abcdefghijklmnop');
+    await client.identify('user_3');
+    const oldErr = new Error('Claim expired') as Error & { code?: string; userInfo?: Record<string, unknown> };
+    oldErr.code = 'claim_expired';
+    oldErr.userInfo = { isWebFunnelError: true, code: 'claim_expired', message: 'Claim expired', statusCode: 410, manageUrl: 'https://demo.nuxie.app/manage', isRetryable: false };
+    rejectClaim(oldErr);
+    await expect(inflightClaim).rejects.toMatchObject({ code: 'staleOperation' });
+
+    // Non-plain screenState maps (e.g., Map) are rejected
+    await expect(client.prepareWebBreakout({
+      experienceId: 'exp_paywall',
+      productId: 'price_yearly',
+      screenState: new Map([['plan', 'yearly']]) as unknown as Record<string, string>,
+    })).rejects.toMatchObject({ code: 'invalidArgument' });
   });
 
   test('maps structured native WebFunnelError userInfo to WebFunnelError instance', async () => {
