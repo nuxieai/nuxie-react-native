@@ -193,7 +193,13 @@ export function webBreakoutRequest(request: WebBreakoutRequest): string {
   if (request.locale !== undefined) payload.locale = text(request.locale, 'locale');
   if (request.customerEmail !== undefined) payload.customerEmail = text(request.customerEmail, 'customerEmail');
   if (request.screenState !== undefined) {
-    if (!request.screenState || typeof request.screenState !== 'object' || Array.isArray(request.screenState)) {
+    if (
+      !request.screenState ||
+      typeof request.screenState !== 'object' ||
+      Array.isArray(request.screenState) ||
+      (Object.getPrototypeOf(request.screenState) !== Object.prototype &&
+        Object.getPrototypeOf(request.screenState) !== null)
+    ) {
       throw new NuxieError('invalidArgument', 'screenState must be a plain scalar map');
     }
     const screenState: Record<string, ScalarValue> = {};

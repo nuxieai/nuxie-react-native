@@ -29,7 +29,12 @@ export function fixture() {
     navigate: async (...args) => { record('navigate', ...args); return true; },
     canHandleWebClaimUrl: async (url, options) => {
       record('canHandleWebClaimUrl', url, options);
-      return url.includes('/r/') || url.includes('claim=');
+      const parsedOptions = JSON.parse(options) as { claimQueryParameter?: string };
+      const parsed = new URL(url);
+      if (/^\/r\/[A-Za-z0-9_-]{16,256}$/.test(parsed.pathname)) return true;
+      const param = parsedOptions.claimQueryParameter ?? 'nuxie_claim';
+      const val = parsed.searchParams.get(param) ?? parsed.searchParams.get('nuxie_claim') ?? parsed.searchParams.get('deep_link_sub1');
+      return typeof val === 'string' && /^[A-Za-z0-9_-]{16,256}$/.test(val);
     },
     handleDeepLink: async (attachedSession, url, options) => {
       record('handleDeepLink', attachedSession, url, options);

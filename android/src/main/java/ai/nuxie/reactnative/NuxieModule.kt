@@ -12,6 +12,7 @@ import ai.nuxie.sdk.webfunnel.WebFunnelException
 import android.app.Activity
 import android.content.Intent
 import com.facebook.react.bridge.*
+import com.facebook.react.common.LifecycleState
 import com.facebook.react.module.annotations.ReactModule
 import kotlinx.coroutines.*
 import org.json.JSONArray
@@ -29,10 +30,13 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var session: String? = null
   private var snapshotJob: Job? = null
-  @Volatile private var latestIntent: Intent? = null
+  private var handledIntentKey: String? = null
+  @Volatile private var hostResumed: Boolean = false
+  @Volatile private var latestIntent: Pair<WeakReference<Activity>, Intent>? = null
   private val activityEventListener = object : BaseActivityEventListener() {
     override fun onNewIntent(intent: Intent) {
-      latestIntent = intent
+      val current = context.currentActivity
+      latestIntent = if (current != null) WeakReference(current) to intent else null
     }
   }
   private val cachedBreakoutSessions = LinkedHashMap<String, WebBreakoutSession>()
@@ -64,19 +68,24 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
   override fun getName() = NAME
   override fun initialize() {
     super.initialize()
+    hostResumed = context.lifecycleState == LifecycleState.RESUMED
     context.addLifecycleEventListener(this)
     context.addActivityEventListener(activityEventListener)
   }
-  override fun onHostResume() { /* Nuxie's application lifecycle observer tracks subsequent Activity resumes. */ }
-  override fun onHostPause() {}
-  override fun onHostDestroy() {}
+  override fun onHostResume() { hostResumed = true }
+  override fun onHostPause() { hostResumed = false }
+  override fun onHostDestroy() {
+    hostResumed = false
+    latestIntent = null
+  }
   override fun invalidate() {
+    hostResumed = false
     context.removeLifecycleEventListener(this)
     context.removeActivityEventListener(activityEventListener)
     latestIntent = null
     scope.launch {
       snapshotJob?.cancel(); purchases.cancelPending("runtime_invalidated")
-      cachedBreakoutSessions.clear()
+      cachedBreakoutSessions.clear(); handledIntentKey = null
       session = null
       if (owner.get() === this@NuxieModule) { owner.clear(); if (Nuxie.listener === listener) Nuxie.listener = null }
       scope.cancel()
@@ -119,7 +128,7 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
     if (configurationKey != null && configurationKey != key) throw BridgeFailure("alreadyConfigured", "Shutdown before changing configuration")
     if (Nuxie.isSetup && configurationKey == null) throw BridgeFailure("alreadyConfigured", "Nuxie was configured outside React Native")
     owner = WeakReference(this); session = attached
-    purchases.cancelPending("session_replaced"); snapshotJob?.cancel(); cachedBreakoutSessions.clear()
+    purchases.cancelPending("session_replaced"); snapshotJob?.cancel(); cachedBreakoutSessions.clear(); handledIntentKey = null
     try {
       val config = NuxieConfiguration(apiKey = apiKey).apply {
         environment = if (input.optString("environment") == "development") NuxieEnvironment.DEVELOPMENT else NuxieEnvironment.PRODUCTION
@@ -155,6 +164,7 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
       configurationKey = key
       snapshotJob = scope.launch { Nuxie.features.snapshot.collect { send("features", it.toWire()) } }
       JSONObject(mapOf("session" to attached, "contract" to BRIDGE_CONTRACT, "nativeVersion" to Nuxie.version,
+        "isIdentified" to Nuxie.isIdentified, "distinctId" to Nuxie.distinctId,
         "snapshot" to Nuxie.features.snapshot.value.toWire())).toString()
     } catch (error: Exception) {
       if (!Nuxie.isSetup) { owner.clear(); session = null; if (Nuxie.listener === listener) Nuxie.listener = null }
@@ -162,13 +172,14 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
     }
   }
   override fun shutdown(session: String, promise: Promise) = run(promise, session) {
-    snapshotJob?.cancel(); purchases.cancelPending("shutdown"); cachedBreakoutSessions.clear()
+    snapshotJob?.cancel(); purchases.cancelPending("shutdown"); cachedBreakoutSessions.clear(); handledIntentKey = null
     Nuxie.shutdownAndAwait()
     if (Nuxie.listener === listener) Nuxie.listener = null
     this.session = null; owner.clear(); configurationKey = null; null
   }
   override fun identify(session: String, customerId: String, properties: String, promise: Promise) = run(promise, session) {
-    if (!Nuxie.isIdentified || Nuxie.distinctId != customerId) {
+    val normalizedId = customerId.trim()
+    if (!Nuxie.isIdentified || Nuxie.distinctId != normalizedId) {
       cachedBreakoutSessions.clear()
     }
     val options = JSONObject(properties)
@@ -192,8 +203,17 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
   }
   override fun handleIntent(session: String, options: String, promise: Promise) = run(promise, session) {
     val activity = requireLiveActivity()
+    val cached = latestIntent
+    val intent = if (cached != null && cached.first.get() === activity) cached.second else activity.intent
+    val intentKey = intent?.let { "${System.identityHashCode(it)}:${it.dataString ?: ""}" }
+    if (intentKey != null && intentKey == handledIntentKey) {
+      return@run JSONObject(mapOf("result" to null)).toString()
+    }
     val param = JSONObject(options).nullableString("claimQueryParameter")
-    val result = Nuxie.handleIntent(latestIntent ?: activity.intent, param)
+    val result = Nuxie.handleIntent(intent, param)
+    if (result != null && intentKey != null) {
+      handledIntentKey = intentKey
+    }
     JSONObject(mapOf("result" to result?.toWire())).toString()
   }
   override fun redeemWebClaim(session: String, token: String, promise: Promise) = run(promise, session) {
@@ -205,13 +225,13 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
     JSONObject(prepared.toWire()).toString()
   }
   override fun openWebBreakout(session: String, breakoutSession: String, promise: Promise) = run(promise, session) {
-    val activity = requireLiveActivity()
+    val activity = requireResumedActivity()
     val resolved = resolveBreakoutSession(JSONObject(breakoutSession))
     Nuxie.openWebBreakout(activity, resolved)
     null
   }
   override fun startWebBreakout(session: String, request: String, promise: Promise) = run(promise, session) {
-    val activity = requireLiveActivity()
+    val activity = requireResumedActivity()
     val started = Nuxie.startWebBreakout(activity, parseBreakoutRequest(JSONObject(request)))
     cacheBreakoutSession(started)
     JSONObject(started.toWire()).toString()
@@ -220,6 +240,13 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
     val activity = context.currentActivity
     if (activity == null || activity.isFinishing || activity.isDestroyed) {
       throw BridgeFailure("missingActivity", "A foreground Activity is required for this Web Funnel operation")
+    }
+    return activity
+  }
+  private fun requireResumedActivity(): Activity {
+    val activity = requireLiveActivity()
+    if (!hostResumed && context.lifecycleState != LifecycleState.RESUMED) {
+      throw BridgeFailure("missingActivity", "A resumed foreground Activity is required to open Breakout checkout")
     }
     return activity
   }

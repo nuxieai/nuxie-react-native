@@ -112,6 +112,7 @@ public final class NuxieBridge: NSObject {
             self.send("features", self.snapshot(value))
           }
           resolve(try encode(["contract": bridgeContract, "session": session, "nativeVersion": sdk.version,
+            "isIdentified": sdk.isIdentified, "distinctId": sdk.getDistinctId(),
             "snapshot": self.snapshot(sdk.features.snapshot)]))
         case "shutdown":
           self.snapshotSubscription?.cancel()
@@ -123,7 +124,8 @@ public final class NuxieBridge: NSObject {
           resolve(nil)
         case "identify":
           let customerId = try required(arguments, "customerId")
-          if !sdk.isIdentified || sdk.getDistinctId() != customerId {
+          let normalizedCustomerId = customerId.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !sdk.isIdentified || sdk.getDistinctId() != normalizedCustomerId {
             self.clearBreakoutCache()
           }
           let options = try object(arguments["properties"])
