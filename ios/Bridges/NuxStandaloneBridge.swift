@@ -63,8 +63,12 @@ public final class NuxStandaloneBridge: NSObject, @unchecked Sendable {
   }
 
   private let lock = NSLock()
+  private var runtimeGeneration: UInt64 = 0
   private var emitters: [UUID: (String) -> Void] = [:]
   private var sessionEmitters: [String: UUID] = [:]
+  private var sessionGenerations: [String: UInt64] = [:]
+  private var invalidatedSessionIds: Set<String> = []
+  private var invalidatedSessionOrder: [String] = []
   private var pendingExterns: [String: PendingExtern] = [:]
   private var pendingStoreProducts: [String: PendingStoreProduct] = [:]
   private var pendingStoreHas: [String: PendingStoreHas] = [:]
@@ -92,6 +96,16 @@ public final class NuxStandaloneBridge: NSObject, @unchecked Sendable {
     return token
   }
 
+  private func markSessionInvalidatedLocked(_ sessionId: String) {
+    if invalidatedSessionIds.insert(sessionId).inserted {
+      invalidatedSessionOrder.append(sessionId)
+      if invalidatedSessionOrder.count > 256 {
+        let evicted = invalidatedSessionOrder.removeFirst()
+        invalidatedSessionIds.remove(evicted)
+      }
+    }
+  }
+
   public func unregisterEmitter(_ token: UUID) {
     let (ownedSessions, isEmpty): ([String], Bool) = lock.withLock {
       emitters.removeValue(forKey: token)
@@ -99,6 +113,8 @@ public final class NuxStandaloneBridge: NSObject, @unchecked Sendable {
       for (sid, owner) in sessionEmitters where owner == token {
         matched.append(sid)
         sessionEmitters.removeValue(forKey: sid)
+        sessionGenerations.removeValue(forKey: sid)
+        markSessionInvalidatedLocked(sid)
       }
       return (matched, emitters.isEmpty)
     }
@@ -148,8 +164,11 @@ public final class NuxStandaloneBridge: NSObject, @unchecked Sendable {
     guard let host = Self.topMostViewController() else {
       throw Self.bridgeFailure("noHostViewController", "No active iOS view controller is available to present Nux.")
     }
-    if let emitterToken {
-      lock.withLock { sessionEmitters[parsed.sessionId] = emitterToken }
+    lock.withLock {
+      if let emitterToken {
+        sessionEmitters[parsed.sessionId] = emitterToken
+      }
+      sessionGenerations[parsed.sessionId] = runtimeGeneration
     }
     let handle = NuxPresenter.present(
       parsed.bundle,
@@ -167,16 +186,20 @@ public final class NuxStandaloneBridge: NSObject, @unchecked Sendable {
         requestedDismissReason: nil
       ))
     } else {
-      _ = lock.withLock { sessionEmitters.removeValue(forKey: parsed.sessionId) }
+      lock.withLock {
+        sessionEmitters.removeValue(forKey: parsed.sessionId)
+        sessionGenerations.removeValue(forKey: parsed.sessionId)
+      }
     }
   }
 
   @MainActor
   public func registerInlineSession(sessionId: String, emitterToken: UUID?) {
-    if let emitterToken {
-      lock.withLock {
+    lock.withLock {
+      if let emitterToken {
         sessionEmitters[sessionId] = emitterToken
       }
+      sessionGenerations[sessionId] = runtimeGeneration
     }
     if sessions[sessionId] == nil && pendingInlineOps[sessionId] == nil {
       pendingInlineOps[sessionId] = []
@@ -188,6 +211,18 @@ public final class NuxStandaloneBridge: NSObject, @unchecked Sendable {
     do {
       let payload = try Self.decodeJSONObject(payloadJson, label: "startPayloadJson")
       let parsed = try parseSessionStart(payload, isInline: true)
+      let validRegistration = lock.withLock { () -> Bool in
+        guard !emitters.isEmpty,
+              !invalidatedSessionIds.contains(parsed.sessionId),
+              sessionGenerations[parsed.sessionId] == runtimeGeneration else {
+          return false
+        }
+        return true
+      }
+      guard validRegistration else {
+        pendingInlineOps.removeValue(forKey: parsed.sessionId)
+        return nil
+      }
       let vc = NuxViewController(bundle: parsed.bundle, configuration: parsed.configuration)
       inlineViews[parsed.sessionId] = vc
       if !parsed.outcomeFlag.finished {
@@ -221,6 +256,10 @@ public final class NuxStandaloneBridge: NSObject, @unchecked Sendable {
             "errorMessage": message,
           ]
         )
+        lock.withLock {
+          sessionEmitters.removeValue(forKey: sessionId)
+          sessionGenerations.removeValue(forKey: sessionId)
+        }
       }
       return nil
     }
@@ -398,7 +437,10 @@ public final class NuxStandaloneBridge: NSObject, @unchecked Sendable {
     if let hostView = inlineContainers.removeValue(forKey: sessionId) {
       hostView.removeFromSuperview()
     }
-    _ = lock.withLock { sessionEmitters.removeValue(forKey: sessionId) }
+    lock.withLock {
+      sessionEmitters.removeValue(forKey: sessionId)
+      sessionGenerations.removeValue(forKey: sessionId)
+    }
     cancelPending(sessionId: sessionId, reason: "view_disposed")
   }
 
@@ -429,11 +471,12 @@ public final class NuxStandaloneBridge: NSObject, @unchecked Sendable {
     Task { @MainActor [weak self] in
       guard let self else { return }
       for sid in sessionIds {
+        _ = self.lock.withLock { self.sessionGenerations.removeValue(forKey: sid) }
         self.pendingInlineOps.removeValue(forKey: sid)
         let removed = self.sessions.removeValue(forKey: sid)
         switch removed {
         case .modal(let modal):
-          await modal.handle.dismiss()
+          modal.handle.teardown()
         case .inline:
           self.disposeView(sessionId: sid)
         case nil:
@@ -446,8 +489,17 @@ public final class NuxStandaloneBridge: NSObject, @unchecked Sendable {
   }
 
   private func cancelAll(reason: String) {
-    let (externs, products, hasCalls, statuses) = lock.withLock {
+    let (cutoffGeneration, externs, products, hasCalls, statuses) = lock.withLock {
+      let cutoff = runtimeGeneration
+      runtimeGeneration &+= 1
+      for sid in sessionEmitters.keys {
+        markSessionInvalidatedLocked(sid)
+      }
+      for (sid, gen) in sessionGenerations where gen <= cutoff {
+        markSessionInvalidatedLocked(sid)
+      }
       let snapshot = (
+        cutoff,
         Array(pendingExterns.values),
         Array(pendingStoreProducts.values),
         Array(pendingStoreHas.values),
@@ -468,16 +520,39 @@ public final class NuxStandaloneBridge: NSObject, @unchecked Sendable {
     statuses.forEach { $0.continuation.resume(returning: .failed) }
     Task { @MainActor [weak self] in
       guard let self else { return }
-      let activeSessions = Array(self.sessions.values)
-      self.sessions.removeAll()
-      self.pendingInlineOps.removeAll()
-      let views = Array(self.inlineViews.values)
-      self.inlineViews.removeAll()
-      let containers = Array(self.inlineContainers.values)
-      self.inlineContainers.removeAll()
+      var candidateIds = Set<String>()
+      candidateIds.formUnion(self.sessions.keys)
+      candidateIds.formUnion(self.pendingInlineOps.keys)
+      candidateIds.formUnion(self.inlineViews.keys)
+      candidateIds.formUnion(self.inlineContainers.keys)
+      let departingIds: [String] = self.lock.withLock {
+        candidateIds.formUnion(self.sessionGenerations.keys)
+        let stale = candidateIds.filter { sid in
+          (self.sessionGenerations[sid] ?? 0) <= cutoffGeneration
+        }
+        for sid in stale {
+          self.sessionGenerations.removeValue(forKey: sid)
+        }
+        return Array(stale)
+      }
+      var activeSessions: [ActiveSession] = []
+      var views: [NuxViewController] = []
+      var containers: [NuxRNInlineContainerView] = []
+      for sid in departingIds {
+        if let session = self.sessions.removeValue(forKey: sid) {
+          activeSessions.append(session)
+        }
+        self.pendingInlineOps.removeValue(forKey: sid)
+        if let vc = self.inlineViews.removeValue(forKey: sid) {
+          views.append(vc)
+        }
+        if let hostView = self.inlineContainers.removeValue(forKey: sid) {
+          containers.append(hostView)
+        }
+      }
       for session in activeSessions {
         if case .modal(let modal) = session {
-          await modal.handle.dismiss()
+          modal.handle.teardown()
         }
       }
       for vc in views {
@@ -524,6 +599,15 @@ public final class NuxStandaloneBridge: NSObject, @unchecked Sendable {
 
   // MARK: - Extern & Store Callbacks
 
+  private func isSessionLiveLocked(_ sessionId: String) -> Bool {
+    guard !emitters.isEmpty else { return false }
+    if invalidatedSessionIds.contains(sessionId) { return false }
+    if let generation = sessionGenerations[sessionId], generation < runtimeGeneration {
+      return false
+    }
+    return true
+  }
+
   private func invokeExtern(
     sessionId: String,
     kind: String,
@@ -546,8 +630,18 @@ public final class NuxStandaloneBridge: NSObject, @unchecked Sendable {
       payload["expiresAtMs"] = Int64((Date().timeIntervalSince1970 * 1000.0).rounded()) + 30_000
     }
     return await withCheckedContinuation { continuation in
-      lock.withLock {
+      let admitted = lock.withLock { () -> Bool in
+        guard isSessionLiveLocked(sessionId) else { return false }
         pendingExterns[requestId] = PendingExtern(sessionId: sessionId, continuation: continuation)
+        return true
+      }
+      guard admitted else {
+        continuation.resume(returning: .failure(
+          code: .refused,
+          reason: "bridge_invalidated",
+          message: "React Native bridge detached."
+        ))
+        return
       }
       emitStandaloneEvent(name: "nuxExternCall", payload: payload)
       Task { [weak self] in
@@ -567,8 +661,14 @@ public final class NuxStandaloneBridge: NSObject, @unchecked Sendable {
     let requestId = UUID().uuidString
     let expiresAtMs = Int64((Date().timeIntervalSince1970 * 1000.0).rounded()) + 30_000
     let result: Result<NuxStoreProduct?, Error> = await withCheckedContinuation { continuation in
-      lock.withLock {
+      let admitted = lock.withLock { () -> Bool in
+        guard isSessionLiveLocked(sessionId) else { return false }
         pendingStoreProducts[requestId] = PendingStoreProduct(sessionId: sessionId, continuation: continuation)
+        return true
+      }
+      guard admitted else {
+        continuation.resume(returning: .failure(NuxStoreError.other("bridge_invalidated")))
+        return
       }
       emitStandaloneEvent(name: "nuxStoreRequest", payload: [
         "requestId": requestId,
@@ -591,8 +691,14 @@ public final class NuxStandaloneBridge: NSObject, @unchecked Sendable {
     let requestId = UUID().uuidString
     let expiresAtMs = Int64((Date().timeIntervalSince1970 * 1000.0).rounded()) + 30_000
     let result: Result<Bool, Error> = await withCheckedContinuation { continuation in
-      lock.withLock {
+      let admitted = lock.withLock { () -> Bool in
+        guard isSessionLiveLocked(sessionId) else { return false }
         pendingStoreHas[requestId] = PendingStoreHas(sessionId: sessionId, continuation: continuation)
+        return true
+      }
+      guard admitted else {
+        continuation.resume(returning: .failure(NuxStoreError.other("bridge_invalidated")))
+        return
       }
       emitStandaloneEvent(name: "nuxStoreRequest", payload: [
         "requestId": requestId,
@@ -626,8 +732,14 @@ public final class NuxStandaloneBridge: NSObject, @unchecked Sendable {
     ]
     if let productId { payload["productId"] = productId }
     return await withCheckedContinuation { continuation in
-      lock.withLock {
+      let admitted = lock.withLock { () -> Bool in
+        guard isSessionLiveLocked(sessionId) else { return false }
         pendingStoreStatuses[requestId] = PendingStoreStatus(sessionId: sessionId, continuation: continuation)
+        return true
+      }
+      guard admitted else {
+        continuation.resume(returning: .failed)
+        return
       }
       emitStandaloneEvent(name: "nuxStoreRequest", payload: payload)
       Task { [weak self] in
@@ -715,7 +827,10 @@ public final class NuxStandaloneBridge: NSObject, @unchecked Sendable {
           name: "nuxOutcome",
           payload: Self.encodeOutcomePayload(sessionId: sessionId, outcome: resolvedOutcome)
         )
-        _ = self.lock.withLock { self.sessionEmitters.removeValue(forKey: sessionId) }
+        self.lock.withLock {
+          self.sessionEmitters.removeValue(forKey: sessionId)
+          self.sessionGenerations.removeValue(forKey: sessionId)
+        }
       }
     )
     return ParsedSessionStart(
