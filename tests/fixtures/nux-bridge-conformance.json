@@ -1,0 +1,1760 @@
+{
+  "schemaVersion": 1,
+  "contract": "nux-standalone-bridge-wire-v1",
+  "description": "Canonical cross-wrapper JSON wire conformance vectors for NuxStandaloneBridgeCore (iOS) and NuxBridgeWire (Android).",
+  "testKeys": {
+    "ed25519Rfc8032Vector1": {
+      "id": "rfc8032-v1",
+      "nuxpub": "nuxpub1:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+      "hex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+      "note": "Public RFC 8032 Section 7.1 test vector 1 key (non-secret)."
+    }
+  },
+  "nuxSource": {
+    "valid": [
+      {
+        "id": "bundle_app_bundle",
+        "category": "bundle",
+        "wire": {
+          "kind": "app_bundle",
+          "name": "intro.nux"
+        },
+        "expectedKind": "app_bundle"
+      },
+      {
+        "id": "file_archive_signed",
+        "category": "file",
+        "wire": {
+          "kind": "archive",
+          "path": "/var/mobile/nux/intro.nux",
+          "trust": {
+            "kind": "signed",
+            "publicKeys": [
+              {
+                "key": "nuxpub1:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+              }
+            ],
+            "bundleId": "com.example.onboarding"
+          }
+        },
+        "expectedKind": "archive"
+      },
+      {
+        "id": "file_directory_development",
+        "category": "file",
+        "wire": {
+          "kind": "directory",
+          "path": "/var/mobile/nux/intro",
+          "trust": {
+            "kind": "development"
+          }
+        },
+        "expectedKind": "directory"
+      },
+      {
+        "id": "url_remote_signed_cache_first",
+        "category": "url",
+        "wire": {
+          "kind": "remote",
+          "url": "https://cdn.example.com/bundles/intro.nux",
+          "trust": {
+            "kind": "signed",
+            "publicKeys": [
+              {
+                "id": "rfc8032-v1",
+                "key": "nuxpub1:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+              }
+            ],
+            "bundleId": "com.example.onboarding",
+            "minimumVersion": 2,
+            "enforceExpiration": true,
+            "clockSkewToleranceMs": 300000,
+            "enforceMonotonicVersion": true,
+            "antiRollbackTrustDomain": "com.example.prod.v1",
+            "watermarkStoragePath": "/tmp/nux/anti-rollback.json"
+          },
+          "cachePolicy": "cache_first_then_refresh"
+        },
+        "expectedKind": "remote"
+      },
+      {
+        "id": "url_remote_unsigned_network_first",
+        "category": "url",
+        "wire": {
+          "kind": "remote",
+          "url": "https://cdn.example.com/bundles/preview.nux",
+          "trust": {
+            "kind": "unsigned_remote_unsafe"
+          },
+          "cachePolicy": "network_first_with_fallback"
+        },
+        "expectedKind": "remote"
+      },
+      {
+        "id": "url_remote_loopback_development_allowed",
+        "category": "url",
+        "wire": {
+          "kind": "remote",
+          "url": "http://127.0.0.1:4173/intro.nux",
+          "trust": {
+            "kind": "development",
+            "allowLoopbackHttp": true
+          },
+          "cachePolicy": "cache_only"
+        },
+        "expectedKind": "remote"
+      }
+    ],
+    "invalid": [
+      {
+        "id": "missing_kind",
+        "wire": {
+          "name": "intro.nux"
+        },
+        "expectedErrorCode": "invalidArgument"
+      },
+      {
+        "id": "unsupported_data_kind",
+        "wire": {
+          "kind": "data",
+          "bytes": "UEsDBAoAAAAAAA=="
+        },
+        "expectedErrorCode": "invalidArgument"
+      },
+      {
+        "id": "app_bundle_empty_name",
+        "wire": {
+          "kind": "app_bundle",
+          "name": ""
+        },
+        "expectedErrorCode": "invalidArgument"
+      },
+      {
+        "id": "directory_empty_path",
+        "wire": {
+          "kind": "directory",
+          "path": "",
+          "trust": {
+            "kind": "development"
+          }
+        },
+        "expectedErrorCode": "invalidArgument"
+      },
+      {
+        "id": "archive_missing_trust",
+        "wire": {
+          "kind": "archive",
+          "path": "/tmp/intro.nux"
+        },
+        "expectedErrorCode": "invalidTrustPolicy"
+      },
+      {
+        "id": "remote_empty_url",
+        "wire": {
+          "kind": "remote",
+          "url": "",
+          "trust": {
+            "kind": "signed",
+            "publicKeys": [
+              {
+                "key": "nuxpub1:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+              }
+            ],
+            "bundleId": "com.example.onboarding"
+          }
+        },
+        "expectedErrorCode": "invalidURL"
+      },
+      {
+        "id": "remote_loopback_http_disallowed",
+        "wire": {
+          "kind": "remote",
+          "url": "http://127.0.0.1:4173/intro.nux",
+          "trust": {
+            "kind": "development",
+            "allowLoopbackHttp": false
+          },
+          "cachePolicy": "cache_first_then_refresh"
+        },
+        "expectedErrorCode": "invalidURL"
+      }
+    ]
+  },
+  "nuxTrustPolicy": {
+    "valid": [
+      {
+        "id": "strict_app_bundle",
+        "category": "strict",
+        "wire": {
+          "kind": "app_bundle"
+        },
+        "expectedKind": "app_bundle"
+      },
+      {
+        "id": "development_default",
+        "category": "development",
+        "wire": {
+          "kind": "development"
+        },
+        "expectedKind": "development"
+      },
+      {
+        "id": "development_disallow_loopback",
+        "category": "development",
+        "wire": {
+          "kind": "development",
+          "allowLoopbackHttp": false
+        },
+        "expectedKind": "development"
+      },
+      {
+        "id": "allow_unsigned_remote_unsafe",
+        "category": "allowUnsigned",
+        "wire": {
+          "kind": "unsigned_remote_unsafe"
+        },
+        "expectedKind": "unsigned_remote_unsafe"
+      },
+      {
+        "id": "pinned_signed_minimal",
+        "category": "pinned",
+        "wire": {
+          "kind": "signed",
+          "publicKeys": [
+            {
+              "key": "nuxpub1:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+            }
+          ],
+          "bundleId": "com.example.onboarding"
+        },
+        "expectedKind": "signed"
+      },
+      {
+        "id": "pinned_signed_with_anti_rollback_trust_domain",
+        "category": "pinned",
+        "wire": {
+          "kind": "signed",
+          "publicKeys": [
+            {
+              "id": "rfc8032-v1",
+              "key": "nuxpub1:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+            }
+          ],
+          "bundleId": "com.example.onboarding",
+          "minimumVersion": 2,
+          "enforceExpiration": true,
+          "clockSkewToleranceMs": 300000,
+          "enforceMonotonicVersion": true,
+          "antiRollbackTrustDomain": "com.example.prod.v1",
+          "watermarkStoragePath": "/tmp/nux/anti-rollback.json"
+        },
+        "expectedKind": "signed"
+      }
+    ],
+    "invalid": [
+      {
+        "id": "missing_kind",
+        "wire": {},
+        "expectedErrorCode": "invalidTrustPolicy"
+      },
+      {
+        "id": "unknown_kind",
+        "wire": {
+          "kind": "allow_anything"
+        },
+        "expectedErrorCode": "invalidTrustPolicy"
+      },
+      {
+        "id": "signed_empty_public_keys",
+        "wire": {
+          "kind": "signed",
+          "publicKeys": [],
+          "bundleId": "com.example.app"
+        },
+        "expectedErrorCode": "invalidTrustPolicy"
+      },
+      {
+        "id": "signed_malformed_public_key",
+        "wire": {
+          "kind": "signed",
+          "publicKeys": [
+            {
+              "id": "bad",
+              "key": "not-a-valid-ed25519-key"
+            }
+          ],
+          "bundleId": "com.example.app"
+        },
+        "expectedErrorCode": "invalidPublicKey"
+      },
+      {
+        "id": "signed_blank_bundle_id",
+        "wire": {
+          "kind": "signed",
+          "publicKeys": [
+            {
+              "key": "nuxpub1:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+            }
+          ],
+          "bundleId": "   "
+        },
+        "expectedErrorCode": "invalidTrustPolicy"
+      },
+      {
+        "id": "signed_zero_minimum_version",
+        "wire": {
+          "kind": "signed",
+          "publicKeys": [
+            {
+              "key": "nuxpub1:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+            }
+          ],
+          "bundleId": "com.example.app",
+          "minimumVersion": 0
+        },
+        "expectedErrorCode": "invalidTrustPolicy"
+      },
+      {
+        "id": "signed_non_string_anti_rollback_trust_domain",
+        "wire": {
+          "kind": "signed",
+          "publicKeys": [
+            {
+              "key": "nuxpub1:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+            }
+          ],
+          "bundleId": "com.example.app",
+          "enforceMonotonicVersion": true,
+          "antiRollbackTrustDomain": 12345
+        },
+        "expectedErrorCode": "invalidTrustPolicy"
+      }
+    ]
+  },
+  "nuxCachePolicy": {
+    "valid": [
+      {
+        "id": "cache_first_then_refresh",
+        "wire": "cache_first_then_refresh"
+      },
+      {
+        "id": "network_first_with_fallback",
+        "wire": "network_first_with_fallback"
+      },
+      {
+        "id": "cache_only",
+        "wire": "cache_only"
+      }
+    ],
+    "invalid": [
+      {
+        "id": "empty",
+        "wire": "",
+        "expectedErrorCode": "invalidArgument"
+      },
+      {
+        "id": "camel_case_rejected",
+        "wire": "cacheFirstThenRefresh",
+        "expectedErrorCode": "invalidArgument"
+      },
+      {
+        "id": "unknown",
+        "wire": "no_cache",
+        "expectedErrorCode": "invalidArgument"
+      }
+    ]
+  },
+  "nuxPresentationMode": {
+    "valid": [
+      {
+        "id": "automatic",
+        "wire": "automatic"
+      },
+      {
+        "id": "inline_only",
+        "wire": "inline_only"
+      },
+      {
+        "id": "native_modals",
+        "wire": "native_modals"
+      }
+    ],
+    "invalid": [
+      {
+        "id": "empty",
+        "wire": "",
+        "expectedErrorCode": "invalidArgument"
+      },
+      {
+        "id": "camel_case_rejected",
+        "wire": "inlineOnly",
+        "expectedErrorCode": "invalidArgument"
+      },
+      {
+        "id": "unknown",
+        "wire": "fullscreen",
+        "expectedErrorCode": "invalidArgument"
+      }
+    ]
+  },
+  "nuxColorSchemeMode": {
+    "valid": [
+      {
+        "id": "system",
+        "wire": "system"
+      },
+      {
+        "id": "light",
+        "wire": "light"
+      },
+      {
+        "id": "dark",
+        "wire": "dark"
+      }
+    ],
+    "invalid": [
+      {
+        "id": "empty",
+        "wire": "",
+        "expectedErrorCode": "invalidArgument"
+      },
+      {
+        "id": "uppercase_rejected",
+        "wire": "DARK",
+        "expectedErrorCode": "invalidArgument"
+      },
+      {
+        "id": "unknown",
+        "wire": "auto",
+        "expectedErrorCode": "invalidArgument"
+      }
+    ]
+  },
+  "nuxValue": {
+    "valid": [
+      {
+        "id": "null",
+        "kind": "null",
+        "wire": {
+          "t": "null"
+        }
+      },
+      {
+        "id": "bool_true",
+        "kind": "bool",
+        "wire": {
+          "t": "bool",
+          "v": true
+        }
+      },
+      {
+        "id": "bool_false",
+        "kind": "bool",
+        "wire": {
+          "t": "bool",
+          "v": false
+        }
+      },
+      {
+        "id": "int_zero",
+        "kind": "number",
+        "wire": {
+          "t": "number",
+          "v": 0
+        }
+      },
+      {
+        "id": "int_positive",
+        "kind": "number",
+        "wire": {
+          "t": "number",
+          "v": 42
+        }
+      },
+      {
+        "id": "int_negative",
+        "kind": "number",
+        "wire": {
+          "t": "number",
+          "v": -17
+        }
+      },
+      {
+        "id": "double_positive",
+        "kind": "number",
+        "wire": {
+          "t": "number",
+          "v": 3.14159
+        }
+      },
+      {
+        "id": "double_negative",
+        "kind": "number",
+        "wire": {
+          "t": "number",
+          "v": -0.25
+        }
+      },
+      {
+        "id": "string_empty",
+        "kind": "string",
+        "wire": {
+          "t": "string",
+          "v": ""
+        }
+      },
+      {
+        "id": "string_unicode",
+        "kind": "string",
+        "wire": {
+          "t": "string",
+          "v": "Hello Nuxie 🌍"
+        }
+      },
+      {
+        "id": "duration_ms_positive",
+        "kind": "duration_ms",
+        "wire": {
+          "t": "duration_ms",
+          "v": 5000
+        }
+      },
+      {
+        "id": "duration_ms_negative",
+        "kind": "duration_ms",
+        "wire": {
+          "t": "duration_ms",
+          "v": -250
+        }
+      },
+      {
+        "id": "moment_ms_epoch",
+        "kind": "moment_ms",
+        "wire": {
+          "t": "moment_ms",
+          "v": 1735689600000
+        }
+      },
+      {
+        "id": "list_mixed",
+        "kind": "list",
+        "wire": {
+          "t": "list",
+          "v": [
+            {
+              "t": "number",
+              "v": 1
+            },
+            {
+              "t": "string",
+              "v": "two"
+            },
+            {
+              "t": "bool",
+              "v": true
+            },
+            {
+              "t": "null"
+            }
+          ]
+        }
+      },
+      {
+        "id": "map_record",
+        "kind": "record",
+        "wire": {
+          "t": "record",
+          "v": {
+            "enabled": {
+              "t": "bool",
+              "v": true
+            },
+            "count": {
+              "t": "number",
+              "v": 3
+            },
+            "label": {
+              "t": "string",
+              "v": "pro"
+            }
+          }
+        }
+      },
+      {
+        "id": "nested_record_and_list",
+        "kind": "record",
+        "wire": {
+          "t": "record",
+          "v": {
+            "user": {
+              "t": "record",
+              "v": {
+                "id": {
+                  "t": "string",
+                  "v": "usr_42"
+                },
+                "scores": {
+                  "t": "list",
+                  "v": [
+                    {
+                      "t": "number",
+                      "v": -10
+                    },
+                    {
+                      "t": "number",
+                      "v": 99.5
+                    }
+                  ]
+                },
+                "joinedAt": {
+                  "t": "moment_ms",
+                  "v": 1735689600000
+                }
+              }
+            },
+            "retryAfter": {
+              "t": "duration_ms",
+              "v": 1500
+            }
+          }
+        }
+      }
+    ],
+    "invalid": [
+      {
+        "id": "missing_tag",
+        "wire": {
+          "v": 1
+        },
+        "expectedErrorCode": "invalidValue"
+      },
+      {
+        "id": "unknown_tag",
+        "wire": {
+          "t": "bytes",
+          "v": "AAAA"
+        },
+        "expectedErrorCode": "invalidValue"
+      },
+      {
+        "id": "bool_as_number",
+        "wire": {
+          "t": "number",
+          "v": true
+        },
+        "expectedErrorCode": "invalidValue"
+      },
+      {
+        "id": "bool_as_int_duration_ms",
+        "wire": {
+          "t": "duration_ms",
+          "v": true
+        },
+        "expectedErrorCode": "invalidValue"
+      },
+      {
+        "id": "bool_as_int_moment_ms",
+        "wire": {
+          "t": "moment_ms",
+          "v": false
+        },
+        "expectedErrorCode": "invalidValue"
+      },
+      {
+        "id": "int_as_bool",
+        "wire": {
+          "t": "bool",
+          "v": 1
+        },
+        "expectedErrorCode": "invalidValue"
+      },
+      {
+        "id": "number_as_string",
+        "wire": {
+          "t": "string",
+          "v": 42
+        },
+        "expectedErrorCode": "invalidValue"
+      },
+      {
+        "id": "list_wrong_container",
+        "wire": {
+          "t": "list",
+          "v": "not-a-list"
+        },
+        "expectedErrorCode": "invalidValue"
+      },
+      {
+        "id": "record_wrong_container",
+        "wire": {
+          "t": "record",
+          "v": []
+        },
+        "expectedErrorCode": "invalidValue"
+      },
+      {
+        "id": "depth_exceeds_32",
+        "nestingDepth": 33,
+        "maxDepthLimit": 32,
+        "wire": {
+          "t": "list",
+          "v": [
+            {
+              "t": "list",
+              "v": [
+                {
+                  "t": "list",
+                  "v": [
+                    {
+                      "t": "list",
+                      "v": [
+                        {
+                          "t": "list",
+                          "v": [
+                            {
+                              "t": "list",
+                              "v": [
+                                {
+                                  "t": "list",
+                                  "v": [
+                                    {
+                                      "t": "list",
+                                      "v": [
+                                        {
+                                          "t": "list",
+                                          "v": [
+                                            {
+                                              "t": "list",
+                                              "v": [
+                                                {
+                                                  "t": "list",
+                                                  "v": [
+                                                    {
+                                                      "t": "list",
+                                                      "v": [
+                                                        {
+                                                          "t": "list",
+                                                          "v": [
+                                                            {
+                                                              "t": "list",
+                                                              "v": [
+                                                                {
+                                                                  "t": "list",
+                                                                  "v": [
+                                                                    {
+                                                                      "t": "list",
+                                                                      "v": [
+                                                                        {
+                                                                          "t": "list",
+                                                                          "v": [
+                                                                            {
+                                                                              "t": "list",
+                                                                              "v": [
+                                                                                {
+                                                                                  "t": "list",
+                                                                                  "v": [
+                                                                                    {
+                                                                                      "t": "list",
+                                                                                      "v": [
+                                                                                        {
+                                                                                          "t": "list",
+                                                                                          "v": [
+                                                                                            {
+                                                                                              "t": "list",
+                                                                                              "v": [
+                                                                                                {
+                                                                                                  "t": "list",
+                                                                                                  "v": [
+                                                                                                    {
+                                                                                                      "t": "list",
+                                                                                                      "v": [
+                                                                                                        {
+                                                                                                          "t": "list",
+                                                                                                          "v": [
+                                                                                                            {
+                                                                                                              "t": "list",
+                                                                                                              "v": [
+                                                                                                                {
+                                                                                                                  "t": "list",
+                                                                                                                  "v": [
+                                                                                                                    {
+                                                                                                                      "t": "list",
+                                                                                                                      "v": [
+                                                                                                                        {
+                                                                                                                          "t": "list",
+                                                                                                                          "v": [
+                                                                                                                            {
+                                                                                                                              "t": "list",
+                                                                                                                              "v": [
+                                                                                                                                {
+                                                                                                                                  "t": "list",
+                                                                                                                                  "v": [
+                                                                                                                                    {
+                                                                                                                                      "t": "list",
+                                                                                                                                      "v": [
+                                                                                                                                        {
+                                                                                                                                          "t": "list",
+                                                                                                                                          "v": [
+                                                                                                                                            {
+                                                                                                                                              "t": "null"
+                                                                                                                                            }
+                                                                                                                                          ]
+                                                                                                                                        }
+                                                                                                                                      ]
+                                                                                                                                    }
+                                                                                                                                  ]
+                                                                                                                                }
+                                                                                                                              ]
+                                                                                                                            }
+                                                                                                                          ]
+                                                                                                                        }
+                                                                                                                      ]
+                                                                                                                    }
+                                                                                                                  ]
+                                                                                                                }
+                                                                                                              ]
+                                                                                                            }
+                                                                                                          ]
+                                                                                                        }
+                                                                                                      ]
+                                                                                                    }
+                                                                                                  ]
+                                                                                                }
+                                                                                              ]
+                                                                                            }
+                                                                                          ]
+                                                                                        }
+                                                                                      ]
+                                                                                    }
+                                                                                  ]
+                                                                                }
+                                                                              ]
+                                                                            }
+                                                                          ]
+                                                                        }
+                                                                      ]
+                                                                    }
+                                                                  ]
+                                                                }
+                                                              ]
+                                                            }
+                                                          ]
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "expectedErrorCode": "invalidValue"
+      },
+      {
+        "id": "depth_exceeds_64",
+        "nestingDepth": 65,
+        "maxDepthLimit": 64,
+        "wire": {
+          "t": "list",
+          "v": [
+            {
+              "t": "list",
+              "v": [
+                {
+                  "t": "list",
+                  "v": [
+                    {
+                      "t": "list",
+                      "v": [
+                        {
+                          "t": "list",
+                          "v": [
+                            {
+                              "t": "list",
+                              "v": [
+                                {
+                                  "t": "list",
+                                  "v": [
+                                    {
+                                      "t": "list",
+                                      "v": [
+                                        {
+                                          "t": "list",
+                                          "v": [
+                                            {
+                                              "t": "list",
+                                              "v": [
+                                                {
+                                                  "t": "list",
+                                                  "v": [
+                                                    {
+                                                      "t": "list",
+                                                      "v": [
+                                                        {
+                                                          "t": "list",
+                                                          "v": [
+                                                            {
+                                                              "t": "list",
+                                                              "v": [
+                                                                {
+                                                                  "t": "list",
+                                                                  "v": [
+                                                                    {
+                                                                      "t": "list",
+                                                                      "v": [
+                                                                        {
+                                                                          "t": "list",
+                                                                          "v": [
+                                                                            {
+                                                                              "t": "list",
+                                                                              "v": [
+                                                                                {
+                                                                                  "t": "list",
+                                                                                  "v": [
+                                                                                    {
+                                                                                      "t": "list",
+                                                                                      "v": [
+                                                                                        {
+                                                                                          "t": "list",
+                                                                                          "v": [
+                                                                                            {
+                                                                                              "t": "list",
+                                                                                              "v": [
+                                                                                                {
+                                                                                                  "t": "list",
+                                                                                                  "v": [
+                                                                                                    {
+                                                                                                      "t": "list",
+                                                                                                      "v": [
+                                                                                                        {
+                                                                                                          "t": "list",
+                                                                                                          "v": [
+                                                                                                            {
+                                                                                                              "t": "list",
+                                                                                                              "v": [
+                                                                                                                {
+                                                                                                                  "t": "list",
+                                                                                                                  "v": [
+                                                                                                                    {
+                                                                                                                      "t": "list",
+                                                                                                                      "v": [
+                                                                                                                        {
+                                                                                                                          "t": "list",
+                                                                                                                          "v": [
+                                                                                                                            {
+                                                                                                                              "t": "list",
+                                                                                                                              "v": [
+                                                                                                                                {
+                                                                                                                                  "t": "list",
+                                                                                                                                  "v": [
+                                                                                                                                    {
+                                                                                                                                      "t": "list",
+                                                                                                                                      "v": [
+                                                                                                                                        {
+                                                                                                                                          "t": "list",
+                                                                                                                                          "v": [
+                                                                                                                                            {
+                                                                                                                                              "t": "list",
+                                                                                                                                              "v": [
+                                                                                                                                                {
+                                                                                                                                                  "t": "list",
+                                                                                                                                                  "v": [
+                                                                                                                                                    {
+                                                                                                                                                      "t": "list",
+                                                                                                                                                      "v": [
+                                                                                                                                                        {
+                                                                                                                                                          "t": "list",
+                                                                                                                                                          "v": [
+                                                                                                                                                            {
+                                                                                                                                                              "t": "list",
+                                                                                                                                                              "v": [
+                                                                                                                                                                {
+                                                                                                                                                                  "t": "list",
+                                                                                                                                                                  "v": [
+                                                                                                                                                                    {
+                                                                                                                                                                      "t": "list",
+                                                                                                                                                                      "v": [
+                                                                                                                                                                        {
+                                                                                                                                                                          "t": "list",
+                                                                                                                                                                          "v": [
+                                                                                                                                                                            {
+                                                                                                                                                                              "t": "list",
+                                                                                                                                                                              "v": [
+                                                                                                                                                                                {
+                                                                                                                                                                                  "t": "list",
+                                                                                                                                                                                  "v": [
+                                                                                                                                                                                    {
+                                                                                                                                                                                      "t": "list",
+                                                                                                                                                                                      "v": [
+                                                                                                                                                                                        {
+                                                                                                                                                                                          "t": "list",
+                                                                                                                                                                                          "v": [
+                                                                                                                                                                                            {
+                                                                                                                                                                                              "t": "list",
+                                                                                                                                                                                              "v": [
+                                                                                                                                                                                                {
+                                                                                                                                                                                                  "t": "list",
+                                                                                                                                                                                                  "v": [
+                                                                                                                                                                                                    {
+                                                                                                                                                                                                      "t": "list",
+                                                                                                                                                                                                      "v": [
+                                                                                                                                                                                                        {
+                                                                                                                                                                                                          "t": "list",
+                                                                                                                                                                                                          "v": [
+                                                                                                                                                                                                            {
+                                                                                                                                                                                                              "t": "list",
+                                                                                                                                                                                                              "v": [
+                                                                                                                                                                                                                {
+                                                                                                                                                                                                                  "t": "list",
+                                                                                                                                                                                                                  "v": [
+                                                                                                                                                                                                                    {
+                                                                                                                                                                                                                      "t": "list",
+                                                                                                                                                                                                                      "v": [
+                                                                                                                                                                                                                        {
+                                                                                                                                                                                                                          "t": "list",
+                                                                                                                                                                                                                          "v": [
+                                                                                                                                                                                                                            {
+                                                                                                                                                                                                                              "t": "list",
+                                                                                                                                                                                                                              "v": [
+                                                                                                                                                                                                                                {
+                                                                                                                                                                                                                                  "t": "list",
+                                                                                                                                                                                                                                  "v": [
+                                                                                                                                                                                                                                    {
+                                                                                                                                                                                                                                      "t": "list",
+                                                                                                                                                                                                                                      "v": [
+                                                                                                                                                                                                                                        {
+                                                                                                                                                                                                                                          "t": "list",
+                                                                                                                                                                                                                                          "v": [
+                                                                                                                                                                                                                                            {
+                                                                                                                                                                                                                                              "t": "list",
+                                                                                                                                                                                                                                              "v": [
+                                                                                                                                                                                                                                                {
+                                                                                                                                                                                                                                                  "t": "list",
+                                                                                                                                                                                                                                                  "v": [
+                                                                                                                                                                                                                                                    {
+                                                                                                                                                                                                                                                      "t": "list",
+                                                                                                                                                                                                                                                      "v": [
+                                                                                                                                                                                                                                                        {
+                                                                                                                                                                                                                                                          "t": "list",
+                                                                                                                                                                                                                                                          "v": [
+                                                                                                                                                                                                                                                            {
+                                                                                                                                                                                                                                                              "t": "list",
+                                                                                                                                                                                                                                                              "v": [
+                                                                                                                                                                                                                                                                {
+                                                                                                                                                                                                                                                                  "t": "list",
+                                                                                                                                                                                                                                                                  "v": [
+                                                                                                                                                                                                                                                                    {
+                                                                                                                                                                                                                                                                      "t": "list",
+                                                                                                                                                                                                                                                                      "v": [
+                                                                                                                                                                                                                                                                        {
+                                                                                                                                                                                                                                                                          "t": "list",
+                                                                                                                                                                                                                                                                          "v": [
+                                                                                                                                                                                                                                                                            {
+                                                                                                                                                                                                                                                                              "t": "null"
+                                                                                                                                                                                                                                                                            }
+                                                                                                                                                                                                                                                                          ]
+                                                                                                                                                                                                                                                                        }
+                                                                                                                                                                                                                                                                      ]
+                                                                                                                                                                                                                                                                    }
+                                                                                                                                                                                                                                                                  ]
+                                                                                                                                                                                                                                                                }
+                                                                                                                                                                                                                                                              ]
+                                                                                                                                                                                                                                                            }
+                                                                                                                                                                                                                                                          ]
+                                                                                                                                                                                                                                                        }
+                                                                                                                                                                                                                                                      ]
+                                                                                                                                                                                                                                                    }
+                                                                                                                                                                                                                                                  ]
+                                                                                                                                                                                                                                                }
+                                                                                                                                                                                                                                              ]
+                                                                                                                                                                                                                                            }
+                                                                                                                                                                                                                                          ]
+                                                                                                                                                                                                                                        }
+                                                                                                                                                                                                                                      ]
+                                                                                                                                                                                                                                    }
+                                                                                                                                                                                                                                  ]
+                                                                                                                                                                                                                                }
+                                                                                                                                                                                                                              ]
+                                                                                                                                                                                                                            }
+                                                                                                                                                                                                                          ]
+                                                                                                                                                                                                                        }
+                                                                                                                                                                                                                      ]
+                                                                                                                                                                                                                    }
+                                                                                                                                                                                                                  ]
+                                                                                                                                                                                                                }
+                                                                                                                                                                                                              ]
+                                                                                                                                                                                                            }
+                                                                                                                                                                                                          ]
+                                                                                                                                                                                                        }
+                                                                                                                                                                                                      ]
+                                                                                                                                                                                                    }
+                                                                                                                                                                                                  ]
+                                                                                                                                                                                                }
+                                                                                                                                                                                              ]
+                                                                                                                                                                                            }
+                                                                                                                                                                                          ]
+                                                                                                                                                                                        }
+                                                                                                                                                                                      ]
+                                                                                                                                                                                    }
+                                                                                                                                                                                  ]
+                                                                                                                                                                                }
+                                                                                                                                                                              ]
+                                                                                                                                                                            }
+                                                                                                                                                                          ]
+                                                                                                                                                                        }
+                                                                                                                                                                      ]
+                                                                                                                                                                    }
+                                                                                                                                                                  ]
+                                                                                                                                                                }
+                                                                                                                                                              ]
+                                                                                                                                                            }
+                                                                                                                                                          ]
+                                                                                                                                                        }
+                                                                                                                                                      ]
+                                                                                                                                                    }
+                                                                                                                                                  ]
+                                                                                                                                                }
+                                                                                                                                              ]
+                                                                                                                                            }
+                                                                                                                                          ]
+                                                                                                                                        }
+                                                                                                                                      ]
+                                                                                                                                    }
+                                                                                                                                  ]
+                                                                                                                                }
+                                                                                                                              ]
+                                                                                                                            }
+                                                                                                                          ]
+                                                                                                                        }
+                                                                                                                      ]
+                                                                                                                    }
+                                                                                                                  ]
+                                                                                                                }
+                                                                                                              ]
+                                                                                                            }
+                                                                                                          ]
+                                                                                                        }
+                                                                                                      ]
+                                                                                                    }
+                                                                                                  ]
+                                                                                                }
+                                                                                              ]
+                                                                                            }
+                                                                                          ]
+                                                                                        }
+                                                                                      ]
+                                                                                    }
+                                                                                  ]
+                                                                                }
+                                                                              ]
+                                                                            }
+                                                                          ]
+                                                                        }
+                                                                      ]
+                                                                    }
+                                                                  ]
+                                                                }
+                                                              ]
+                                                            }
+                                                          ]
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "expectedErrorCode": "invalidValue"
+      }
+    ]
+  },
+  "nuxExternResult": {
+    "valid": [
+      {
+        "id": "ok_void",
+        "wire": {
+          "kind": "ok"
+        },
+        "expectedKind": "ok"
+      },
+      {
+        "id": "ok_scalar_string",
+        "wire": {
+          "kind": "ok",
+          "value": {
+            "t": "string",
+            "v": "ready"
+          }
+        },
+        "expectedKind": "ok"
+      },
+      {
+        "id": "fields_positional",
+        "wire": {
+          "kind": "fields",
+          "fields": [
+            {
+              "t": "string",
+              "v": "alice"
+            },
+            {
+              "t": "number",
+              "v": 3
+            }
+          ]
+        },
+        "expectedKind": "fields"
+      },
+      {
+        "id": "error_offline",
+        "wire": {
+          "kind": "failure",
+          "code": "offline",
+          "reason": "no_network",
+          "message": "Device is offline."
+        },
+        "expectedKind": "failure",
+        "expectedFailureCode": "offline"
+      },
+      {
+        "id": "error_timeout",
+        "wire": {
+          "kind": "failure",
+          "code": "timeout",
+          "reason": "extern_timeout",
+          "message": "Handler timed out."
+        },
+        "expectedKind": "failure",
+        "expectedFailureCode": "timeout"
+      },
+      {
+        "id": "error_refused",
+        "wire": {
+          "kind": "failure",
+          "code": "refused",
+          "reason": "unhandled_extern",
+          "message": "No host handler registered."
+        },
+        "expectedKind": "failure",
+        "expectedFailureCode": "refused"
+      },
+      {
+        "id": "error_shape",
+        "wire": {
+          "kind": "failure",
+          "code": "shape",
+          "reason": "invalid_extern_value",
+          "message": "Return value shape mismatch."
+        },
+        "expectedKind": "failure",
+        "expectedFailureCode": "shape"
+      },
+      {
+        "id": "error_generic",
+        "wire": {
+          "kind": "failure",
+          "code": "error",
+          "reason": "extern_failed",
+          "message": "Unexpected host failure."
+        },
+        "expectedKind": "failure",
+        "expectedFailureCode": "error"
+      }
+    ],
+    "fallbackToFailure": [
+      {
+        "id": "unknown_kind_defaults_to_error",
+        "wire": {
+          "kind": "unexpected"
+        },
+        "expectedFailureCode": "error"
+      },
+      {
+        "id": "ok_malformed_value_maps_to_shape",
+        "wire": {
+          "kind": "ok",
+          "value": {
+            "t": "number",
+            "v": true
+          }
+        },
+        "expectedFailureCode": "shape"
+      },
+      {
+        "id": "fields_missing_array_maps_to_shape",
+        "wire": {
+          "kind": "fields"
+        },
+        "expectedFailureCode": "shape"
+      }
+    ]
+  },
+  "nuxStoreProduct": {
+    "valid": [
+      {
+        "id": "found_with_free_trial",
+        "wire": {
+          "found": true,
+          "product": {
+            "id": "pro_annual",
+            "title": "Pro Annual",
+            "price": "$49.99",
+            "period": "year",
+            "perMonth": "$4.16",
+            "owned": false,
+            "offer": {
+              "kind": "free_trial",
+              "price": "$0.00",
+              "period": "day",
+              "units": 7,
+              "periods": 1,
+              "eligible": true
+            }
+          }
+        },
+        "expectedFound": true
+      },
+      {
+        "id": "found_with_pay_as_you_go",
+        "wire": {
+          "found": true,
+          "product": {
+            "id": "pro_monthly",
+            "title": "Pro Monthly",
+            "price": "$9.99",
+            "period": "month",
+            "owned": true,
+            "offer": {
+              "kind": "pay_as_you_go",
+              "price": "$4.99",
+              "period": "month",
+              "units": 1,
+              "periods": 3,
+              "eligible": true
+            }
+          }
+        },
+        "expectedFound": true
+      },
+      {
+        "id": "found_with_pay_up_front",
+        "wire": {
+          "found": true,
+          "product": {
+            "id": "pro_semi",
+            "title": "Pro 6 Months",
+            "price": "$29.99",
+            "period": "month",
+            "owned": false,
+            "offer": {
+              "kind": "pay_up_front",
+              "price": "$19.99",
+              "period": "month",
+              "units": 6,
+              "periods": 1,
+              "eligible": false
+            }
+          }
+        },
+        "expectedFound": true
+      },
+      {
+        "id": "found_minimal_one_time",
+        "wire": {
+          "found": true,
+          "product": {
+            "id": "lifetime_unlock",
+            "title": "Lifetime",
+            "price": "$99.99",
+            "period": "",
+            "owned": false
+          }
+        },
+        "expectedFound": true
+      },
+      {
+        "id": "not_found",
+        "wire": {
+          "found": false
+        },
+        "expectedFound": false
+      }
+    ],
+    "errors": [
+      {
+        "id": "store_offline",
+        "wire": {
+          "errorCode": "offline",
+          "errorMessage": "Store is offline."
+        },
+        "expectedStoreError": "offline"
+      },
+      {
+        "id": "store_timeout",
+        "wire": {
+          "errorCode": "timeout",
+          "errorMessage": "Store request timed out."
+        },
+        "expectedStoreError": "timeout"
+      },
+      {
+        "id": "store_other",
+        "wire": {
+          "errorCode": "other",
+          "errorMessage": "Store unavailable."
+        },
+        "expectedStoreError": "other"
+      }
+    ]
+  },
+  "nuxStoreHas": {
+    "valid": [
+      {
+        "id": "owned_true",
+        "wire": {
+          "owned": true
+        },
+        "expectedOwned": true
+      },
+      {
+        "id": "owned_false",
+        "wire": {
+          "owned": false
+        },
+        "expectedOwned": false
+      }
+    ],
+    "errors": [
+      {
+        "id": "store_has_offline",
+        "wire": {
+          "errorCode": "offline",
+          "errorMessage": "You're offline."
+        },
+        "expectedStoreError": "offline"
+      },
+      {
+        "id": "store_has_timeout",
+        "wire": {
+          "errorCode": "timeout",
+          "errorMessage": "Timed out."
+        },
+        "expectedStoreError": "timeout"
+      },
+      {
+        "id": "store_has_other",
+        "wire": {
+          "errorCode": "other",
+          "errorMessage": "Lookup failed."
+        },
+        "expectedStoreError": "other"
+      }
+    ]
+  },
+  "nuxStorePurchaseStatus": {
+    "valid": [
+      {
+        "id": "completed",
+        "wire": "completed"
+      },
+      {
+        "id": "canceled",
+        "wire": "canceled"
+      },
+      {
+        "id": "failed",
+        "wire": "failed"
+      },
+      {
+        "id": "pending",
+        "wire": "pending"
+      }
+    ],
+    "fallbackToFailed": [
+      {
+        "id": "double_l_cancelled_maps_to_failed",
+        "wire": "cancelled",
+        "expectedStatus": "failed"
+      },
+      {
+        "id": "unknown_maps_to_failed",
+        "wire": "deferred",
+        "expectedStatus": "failed"
+      },
+      {
+        "id": "empty_maps_to_failed",
+        "wire": "",
+        "expectedStatus": "failed"
+      }
+    ]
+  },
+  "nuxOutcome": {
+    "valid": [
+      {
+        "id": "completed_exited",
+        "category": "completed",
+        "wire": {
+          "sessionId": "sess-1",
+          "kind": "exited"
+        },
+        "expectedKind": "exited"
+      },
+      {
+        "id": "dismissed_without_reason",
+        "category": "dismissed",
+        "wire": {
+          "sessionId": "sess-2",
+          "kind": "dismissed"
+        },
+        "expectedKind": "dismissed"
+      },
+      {
+        "id": "dismissed_with_reason",
+        "category": "dismissed",
+        "wire": {
+          "sessionId": "sess-3",
+          "kind": "dismissed",
+          "reason": "user_closed"
+        },
+        "expectedKind": "dismissed"
+      },
+      {
+        "id": "failed_signature",
+        "category": "failed",
+        "wire": {
+          "sessionId": "sess-4",
+          "kind": "failed",
+          "errorCode": "invalidSignature",
+          "errorMessage": "Detached Ed25519 signature verification failed."
+        },
+        "expectedKind": "failed"
+      }
+    ]
+  },
+  "eventEnvelopes": {
+    "nuxExternCall": [
+      {
+        "id": "send_fire_and_forget",
+        "envelope": {
+          "standalone": true,
+          "name": "nuxExternCall",
+          "payload": {
+            "requestId": "req-send-1",
+            "sessionId": "sess-1",
+            "kind": "send",
+            "library": "acme/analytics",
+            "name": "track",
+            "awaited": false,
+            "arguments": {
+              "step": {
+                "t": "number",
+                "v": 1
+              },
+              "screen": {
+                "t": "string",
+                "v": "welcome"
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "source_awaited_library_qualified",
+        "envelope": {
+          "standalone": true,
+          "name": "nuxExternCall",
+          "payload": {
+            "requestId": "req-source-1",
+            "sessionId": "sess-1",
+            "kind": "source",
+            "library": "acme/account",
+            "name": "profile",
+            "awaited": true,
+            "arguments": {
+              "userId": {
+                "t": "string",
+                "v": "u_1"
+              },
+              "ttl": {
+                "t": "duration_ms",
+                "v": 5000
+              }
+            },
+            "expiresAtMs": 1735689630000
+          }
+        }
+      },
+      {
+        "id": "source_awaited_local",
+        "envelope": {
+          "standalone": true,
+          "name": "nuxExternCall",
+          "payload": {
+            "requestId": "req-source-2",
+            "sessionId": "sess-1",
+            "kind": "source",
+            "name": "currentStreak",
+            "awaited": true,
+            "arguments": {},
+            "expiresAtMs": 1735689630000
+          }
+        }
+      }
+    ],
+    "nuxStoreRequest": [
+      {
+        "id": "product_lookup",
+        "envelope": {
+          "standalone": true,
+          "name": "nuxStoreRequest",
+          "payload": {
+            "requestId": "req-store-1",
+            "sessionId": "sess-1",
+            "operation": "product",
+            "productId": "pro_annual",
+            "expiresAtMs": 1735689630000
+          }
+        }
+      },
+      {
+        "id": "entitlement_has",
+        "envelope": {
+          "standalone": true,
+          "name": "nuxStoreRequest",
+          "payload": {
+            "requestId": "req-store-2",
+            "sessionId": "sess-1",
+            "operation": "has",
+            "productId": "pro_annual",
+            "expiresAtMs": 1735689630000
+          }
+        }
+      },
+      {
+        "id": "purchase_product",
+        "envelope": {
+          "standalone": true,
+          "name": "nuxStoreRequest",
+          "payload": {
+            "requestId": "req-store-3",
+            "sessionId": "sess-1",
+            "operation": "purchase",
+            "productId": "pro_annual",
+            "expiresAtMs": 1735689720000
+          }
+        }
+      },
+      {
+        "id": "restore_purchases",
+        "envelope": {
+          "standalone": true,
+          "name": "nuxStoreRequest",
+          "payload": {
+            "requestId": "req-store-4",
+            "sessionId": "sess-1",
+            "operation": "restore",
+            "expiresAtMs": 1735689720000
+          }
+        }
+      }
+    ],
+    "nuxOutcome": [
+      {
+        "id": "outcome_exited",
+        "envelope": {
+          "standalone": true,
+          "name": "nuxOutcome",
+          "payload": {
+            "sessionId": "sess-1",
+            "kind": "exited"
+          }
+        }
+      },
+      {
+        "id": "outcome_dismissed",
+        "envelope": {
+          "standalone": true,
+          "name": "nuxOutcome",
+          "payload": {
+            "sessionId": "sess-2",
+            "kind": "dismissed",
+            "reason": "user_closed"
+          }
+        }
+      },
+      {
+        "id": "outcome_failed",
+        "envelope": {
+          "standalone": true,
+          "name": "nuxOutcome",
+          "payload": {
+            "sessionId": "sess-3",
+            "kind": "failed",
+            "errorCode": "invalidSignature",
+            "errorMessage": "Detached Ed25519 signature verification failed."
+          }
+        }
+      }
+    ],
+    "nuxIntrinsicSize": [
+      {
+        "id": "inline_portrait_size",
+        "envelope": {
+          "standalone": true,
+          "name": "nuxIntrinsicSize",
+          "payload": {
+            "sessionId": "sess-inline-1",
+            "width": 390.0,
+            "height": 420.0
+          }
+        }
+      },
+      {
+        "id": "inline_compact_card_size",
+        "envelope": {
+          "standalone": true,
+          "name": "nuxIntrinsicSize",
+          "payload": {
+            "sessionId": "sess-inline-2",
+            "width": 320.0,
+            "height": 184.5
+          }
+        }
+      }
+    ]
+  }
+}

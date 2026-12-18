@@ -36,22 +36,41 @@ The initial host matrix is **React Native 0.87.1** and **Expo 57 / React Native 
 ### Expo
 
 ```sh
-npx expo install @nuxie/react-native@^0.11.0 expo-dev-client
+npx expo install @nuxie/react-native@^0.12.0 expo-dev-client
 npx expo run:ios
 npx expo run:android
 ```
 
-Use a development build instead of Expo Go. Nuxie autolinks during prebuild. It needs no Expo runtime dependency of its own, API-key plugin, manual AppDelegate edits, or global `use_frameworks!` setting.
+Use a development build instead of Expo Go. Nuxie autolinks during prebuild and requires no plugin entry for standard setups. For declarative Web2App deep links (URL schemes, iOS Associated Domains, and Android App Links), you can optionally configure the plugin in `app.json` / `app.config.ts`:
+
+```json
+{
+  "expo": {
+    "plugins": [
+      [
+        "@nuxie/react-native",
+        {
+          "urlScheme": "myapp",
+          "associatedDomains": ["links.example.com"],
+          "androidAppLinksHosts": ["links.example.com"]
+        }
+      ]
+    ]
+  }
+}
+```
+
+Public API keys always belong in JavaScript (`NuxieProvider` or `nuxie.configure()`).
 
 ### Bare React Native
 
 ```sh
-npm install @nuxie/react-native@^0.11.0
+npm install @nuxie/react-native@^0.12.0
 cd ios
 bundle exec pod install
 ```
 
-Rebuild the native app. CocoaPods connects the wrapper to the pinned Nuxie Swift Package; the npm package carries the pinned Android native artifact and its dependency metadata.
+Rebuild the native app. CocoaPods connects the wrapper to the pinned Nuxie Swift Package; Android uses the vendored pinned artifact when staged and falls back seamlessly to Maven Central (`ai.nuxie:nuxie-android:0.12.0`, or force Maven Central with `NUXIE_ANDROID_USE_MAVEN_CENTRAL=1`).
 
 ## Connect once
 
@@ -211,7 +230,7 @@ const configuration = {
 
 Your adapter maps its real outcomes to `purchased`, `cancelled`, `pending`, or `failed`. Preserve the exact store product, selected plan/offer, and Apple eligibility context supplied in `StoreProduct`; do not silently substitute an offer. External success does not fabricate verified evidence or grant access.
 
-The separate native observer mode is `billing: { mode: 'native', handling: 'observer' }`. See [purchase controllers](docs/purchase-controller.md) for ownership and result details.
+The separate native observer mode is `billing: { mode: 'native', handling: 'observer' }`. Zero-dependency adapters `createRevenueCatPurchaseController(Purchases)` and `createSuperwallPurchaseController(delegate)` are also exported for drop-in external billing integration. See [purchase controllers](docs/purchase-controller.md) for ownership and result details.
 
 ## Explore both example apps
 
@@ -244,7 +263,7 @@ A native SDK or bridge change requires a **new native app binary**. Expo OTA upd
 | Trigger resolves without presentation | Check the authored event and Journey conditions; inspect live activity. |
 | Build cannot find native artifacts | Install a prepared 0.2 tarball, or run `pnpm --ignore-workspace run prepare:native` in a source checkout. |
 
-`shutdown()` is explicit process-level teardown for tests or intentional reconfiguration. It is not normal component cleanup.
+`shutdown()` is explicit process-level teardown for tests or intentional reconfiguration. It is not normal component cleanup. Call `await nuxie.diagnose()` to inspect current SDK version, configuration status, identity, feature counts, last recorded error, and actionable setup hints.
 
 [API reference](docs/api-reference.md) · [Architecture](docs/architecture.md) · [Validation](docs/validation.md) · [Development](docs/development.md)
 

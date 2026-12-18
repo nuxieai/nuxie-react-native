@@ -33,3 +33,15 @@ Cancellation, pending approval, and failure are distinct. A successful external 
 The wrapper keeps transport IDs private and completes each request at most once. Native watchdogs fail abandoned requests; invalidation/shutdown cancels pending JavaScript callbacks. Late results cannot settle requests in a different runtime session. Application exceptions become failed purchase/restore results.
 
 With native billing, `handling: 'full'` delegates purchase completion to Nuxie. `handling: 'observer'` leaves native transaction completion with the host. This is separate from selecting an external JavaScript controller.
+
+## Built-in zero-dependency adapters
+
+```ts
+import Purchases from 'react-native-purchases';
+import { createRevenueCatPurchaseController, createSuperwallPurchaseController } from '@nuxie/react-native';
+
+const rcController = createRevenueCatPurchaseController(Purchases);
+const swController = createSuperwallPurchaseController(superwallPurchaseController);
+```
+
+Both helpers use duck-typed interfaces with no runtime dependency on RevenueCat or Superwall and fail closed if a requested exact store offer cannot be expressed by the underlying provider.

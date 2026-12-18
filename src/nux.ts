@@ -4,6 +4,7 @@ import {
   decodeNuxValueMap,
   encodeNuxValueMap,
   externKeyId,
+  normalizeStorePurchaseStatus,
   parseExternKeyString,
   serializeNuxSource,
   serializeSessionStartPayload,
@@ -14,6 +15,7 @@ import {
   type NuxExternCall,
   type NuxExternHandler,
   type NuxExternHandlerMap,
+  type NuxIntrinsicSize,
   type NuxOutcome,
   type NuxPresentationHandle,
   type NuxSource,
@@ -37,11 +39,16 @@ interface DrainingSession {
   readonly timer: ReturnType<typeof setTimeout>;
 }
 
+interface InlineSessionConfiguration extends NuxConfiguration {
+  readonly onIntrinsicSizeChange?: (size: NuxIntrinsicSize) => void;
+}
+
 interface SessionRegistration {
   readonly handlers: HandlerBox;
   useDefaultAppAdapter: boolean;
   store: NuxStoreConfig;
   onOutcome?: (outcome: NuxOutcome) => void;
+  onIntrinsicSizeChange?: (size: NuxIntrinsicSize) => void;
   outcome: NuxOutcome | null;
   resolveOutcome: (outcome: NuxOutcome) => void;
   outcomePromise: Promise<NuxOutcome>;
@@ -73,7 +80,8 @@ function makeSessionId(): string {
   return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 }
 
-function encodeExternResult(result: NuxCallResult): string {
+/** @internal */
+export function encodeExternResult(result: NuxCallResult): string {
   if (!result || typeof result !== 'object') {
     throw new Error('Extern handler returned a non-object result.');
   }
@@ -124,7 +132,8 @@ function serializeStoreOffer(offer: NuxStoreOffer): Record<string, unknown> {
   return out;
 }
 
-function serializeStoreProduct(product: NuxStoreProduct): Record<string, unknown> {
+/** @internal */
+export function serializeStoreProduct(product: NuxStoreProduct): Record<string, unknown> {
   if (
     !product ||
     typeof product !== 'object' ||
@@ -146,16 +155,48 @@ function serializeStoreProduct(product: NuxStoreProduct): Record<string, unknown
   return out;
 }
 
+/** @internal */
+export function decodeOutcome(payload: Record<string, unknown>): NuxOutcome {
+  const kind = payload.kind;
+  if (kind === 'exited') return { kind: 'exited' };
+  if (kind === 'dismissed') {
+    return typeof payload.reason === 'string'
+      ? { kind: 'dismissed', reason: payload.reason }
+      : { kind: 'dismissed' };
+  }
+  return {
+    kind: 'failed',
+    code: typeof payload.errorCode === 'string' ? payload.errorCode : 'error',
+    message: typeof payload.errorMessage === 'string' ? payload.errorMessage : 'Standalone Nux execution failed.',
+  };
+}
+
+/** @internal */
+export function decodeIntrinsicSize(payload: Record<string, unknown>): NuxIntrinsicSize | null {
+  const { width, height } = payload;
+  if (
+    typeof width !== 'number' ||
+    !Number.isFinite(width) ||
+    width <= 0 ||
+    typeof height !== 'number' ||
+    !Number.isFinite(height) ||
+    height <= 0
+  ) {
+    return null;
+  }
+  return { width, height };
+}
+
 export interface StandaloneNuxApi {
   preload(source: NuxSource): Promise<void>;
   present(source: NuxSource, configuration?: NuxConfiguration): Promise<NuxPresentationHandle>;
   /** @internal */
-  _registerInlineSession(source: NuxSource, configuration: NuxConfiguration): Promise<{
+  _registerInlineSession(source: NuxSource, configuration: InlineSessionConfiguration): Promise<{
     sessionId: string;
     startPayloadJson: string;
   }>;
   /** @internal */
-  _updateInlineCallbacks(sessionId: string, configuration: NuxConfiguration): void;
+  _updateInlineCallbacks(sessionId: string, configuration: InlineSessionConfiguration): void;
   /** @internal */
   _updateInlineResources(sessionId: string, resources: Readonly<Record<string, NuxValue>>): Promise<void>;
   /** @internal */
@@ -281,22 +322,17 @@ export function createStandaloneNux(load: () => Promise<NativeBinding> = loadNat
 
     if (parsed.name === 'nuxStoreRequest') {
       void handleStoreRequest(module, payload);
+      return;
     }
-  }
 
-  function decodeOutcome(payload: Record<string, unknown>): NuxOutcome {
-    const kind = payload.kind;
-    if (kind === 'exited') return { kind: 'exited' };
-    if (kind === 'dismissed') {
-      return typeof payload.reason === 'string'
-        ? { kind: 'dismissed', reason: payload.reason }
-        : { kind: 'dismissed' };
+    if (parsed.name === 'nuxIntrinsicSize') {
+      const registration = sessions.get(sessionId);
+      if (!registration || registration.outcome !== null) return;
+      const size = decodeIntrinsicSize(payload);
+      if (size) {
+        registration.onIntrinsicSizeChange?.(size);
+      }
     }
-    return {
-      kind: 'failed',
-      code: typeof payload.errorCode === 'string' ? payload.errorCode : 'error',
-      message: typeof payload.errorMessage === 'string' ? payload.errorMessage : 'Standalone Nux execution failed.',
-    };
   }
 
   async function handleExternCall(
@@ -478,9 +514,10 @@ export function createStandaloneNux(load: () => Promise<NativeBinding> = loadNat
       let status: NuxStorePurchaseStatus = 'failed';
       if (delegate) {
         try {
-          status = operation === 'purchase'
+          const rawStatus = operation === 'purchase'
             ? await delegate.purchase(productId)
             : await delegate.restore();
+          status = normalizeStorePurchaseStatus(rawStatus);
         } catch {
           status = 'failed';
         }
@@ -491,7 +528,7 @@ export function createStandaloneNux(load: () => Promise<NativeBinding> = loadNat
     }
   }
 
-  function registerSession(sessionId: string, configuration: NuxConfiguration): SessionRegistration {
+  function registerSession(sessionId: string, configuration: InlineSessionConfiguration): SessionRegistration {
     let resolveOutcome!: (outcome: NuxOutcome) => void;
     const outcomePromise = new Promise<NuxOutcome>(resolve => {
       resolveOutcome = resolve;
@@ -505,6 +542,7 @@ export function createStandaloneNux(load: () => Promise<NativeBinding> = loadNat
       useDefaultAppAdapter: configuration.useDefaultAppAdapter ?? true,
       store: configuration.store ?? { mode: 'default' },
       onOutcome: configuration.onOutcome,
+      onIntrinsicSizeChange: configuration.onIntrinsicSizeChange,
       outcome: null,
       resolveOutcome,
       outcomePromise,
@@ -633,7 +671,7 @@ export function createStandaloneNux(load: () => Promise<NativeBinding> = loadNat
       };
     },
 
-    async _registerInlineSession(source: NuxSource, configuration: NuxConfiguration) {
+    async _registerInlineSession(source: NuxSource, configuration: InlineSessionConfiguration) {
       const sessionId = makeSessionId();
       const startPayloadJson = serializeSessionStartPayload(sessionId, source, configuration);
       const { module } = await ensureBinding();
@@ -648,7 +686,7 @@ export function createStandaloneNux(load: () => Promise<NativeBinding> = loadNat
       return { sessionId, startPayloadJson };
     },
 
-    _updateInlineCallbacks(sessionId: string, configuration: NuxConfiguration) {
+    _updateInlineCallbacks(sessionId: string, configuration: InlineSessionConfiguration) {
       const registration = sessions.get(sessionId);
       if (!registration) return;
       registration.handlers.sendHandlers = normalizeHandlers(configuration.sendHandlers);
@@ -656,6 +694,7 @@ export function createStandaloneNux(load: () => Promise<NativeBinding> = loadNat
       registration.useDefaultAppAdapter = configuration.useDefaultAppAdapter ?? true;
       registration.store = configuration.store ?? { mode: 'default' };
       registration.onOutcome = configuration.onOutcome;
+      registration.onIntrinsicSizeChange = configuration.onIntrinsicSizeChange;
     },
 
     async _updateInlineResources(sessionId, resources) {

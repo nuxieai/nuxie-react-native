@@ -34,6 +34,14 @@ const config = { name: 'Consumer app', slug: 'consumer' };
 assert.equal(plugin(config), config);
 assert.equal(plugin(plugin(config)), config);
 assert.throws(() => plugin(config, { apiKey: 'old-configuration' }));
+const configured = plugin(config, {
+  urlScheme: 'nuxieapp',
+  associatedDomains: ['links.example.com'],
+  androidAppLinksHosts: ['links.example.com'],
+});
+assert.equal(configured.scheme, 'nuxieapp');
+assert.deepEqual(configured.ios.associatedDomains, ['applinks:links.example.com']);
+assert.equal(configured.android.intentFilters[0].autoVerify, true);
 const packed = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: root, encoding: 'utf8' }))[0];
 const names = new Set(packed.files.map(file => file.path));
 for (const path of [artifact, 'NATIVE-PINS.json', 'NuxieReactNative.podspec', 'react-native.config.cjs', 'src/specs/NativeNuxie.ts', 'src/specs/NuxViewNativeComponent.ts', 'dist/index.js', 'dist/index.d.ts']) assert(names.has(path), `Missing packed file: ${path}`);
@@ -42,5 +50,5 @@ assert(![...names].some(path => path.startsWith('examples/') || path.startsWith(
 for (const file of readdirSync(new URL('dist/', root))) if (file.endsWith('.js')) assert(names.has(`dist/${file}`));
 const api = await import('../dist/index.js');
 assert.equal(api.nuxie.getStatus().state, 'unconfigured');
-assert.deepEqual(Object.keys(api).sort(), ['Nux', 'NuxCallResult', 'NuxSource', 'NuxStoreConfig', 'NuxStoreError', 'NuxTrustPolicy', 'NuxValue', 'NuxView', 'NuxieError', 'NuxieProvider', 'WebFunnelError', 'nuxie', 'useFeature', 'useFeatures', 'useNuxie', 'useNuxieAppAction', 'useNuxieFeatureChange', 'useNuxieStatus', 'useNuxieWebClaim'].sort());
+assert.deepEqual(Object.keys(api).sort(), ['Nux', 'NuxCallResult', 'NuxSource', 'NuxStoreConfig', 'NuxStoreError', 'NuxTrustPolicy', 'NuxValue', 'NuxView', 'NuxieError', 'NuxieProvider', 'WebFunnelError', 'createRevenueCatPurchaseController', 'createSuperwallPurchaseController', 'nuxie', 'useFeature', 'useFeatures', 'useNuxie', 'useNuxieAppAction', 'useNuxieFeatureChange', 'useNuxieStatus', 'useNuxieWebClaim'].sort());
 console.log(`Package exports, server import, plugin, native digest/16 KiB alignment and ${packed.files.length} packed files verified.`);

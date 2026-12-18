@@ -24,8 +24,8 @@ public final class NuxieBridge: NSObject {
   private var standaloneEmitterToken: UUID?
   private var session: String?
   private var snapshotSubscription: AnyCancellable?
-  private var cachedBreakoutSessions: [String: WebBreakoutSession] = [:]
-  private var cachedBreakoutOrder: [String] = []
+  private var cachedWebSessions: [String: WebSession] = [:]
+  private var cachedWebSessionOrder: [String] = []
   private static weak var owner: NuxieBridge?
   private static var configurationKey: String?
   private lazy var purchases = NuxiePurchaseDelegateBridge { [weak self] name, payload in
@@ -41,7 +41,7 @@ public final class NuxieBridge: NSObject {
       }
       self.snapshotSubscription?.cancel()
       self.purchases.cancelPending()
-      self.clearBreakoutCache()
+      self.clearWebSessionCache()
       self.session = nil
       self.emit = nil
       if Self.owner === self {
@@ -174,7 +174,7 @@ public final class NuxieBridge: NSObject {
           self.session = session
           self.purchases.cancelPending()
           self.snapshotSubscription?.cancel()
-          self.clearBreakoutCache()
+          self.clearWebSessionCache()
           let config = NuxieConfiguration(apiKey: apiKey)
           config.environment = input["environment"] as? String == "development" ? .development : .production
           switch input["logLevel"] as? String {
@@ -194,9 +194,6 @@ public final class NuxieBridge: NSObject {
           if let testStoreEnabled = try optionalBool(input["testStoreEnabled"]) {
             config.testStoreEnabled = testStoreEnabled
           }
-          config.webCheckoutRouting = input["webCheckoutRouting"] as? String == "prefer_web_breakout"
-            ? .preferWebBreakout
-            : .experienceControlled
           config.purchaseHandlingMode = input["purchaseHandlingMode"] as? String == "observer" ? .observer : .full
           config.purchaseDelegate = (try optionalBool(input["externalBilling"]) ?? false) ? self.purchases : nil
 #if DEBUG
@@ -218,7 +215,7 @@ public final class NuxieBridge: NSObject {
         case "shutdown":
           self.snapshotSubscription?.cancel()
           self.purchases.cancelPending()
-          self.clearBreakoutCache()
+          self.clearWebSessionCache()
           await sdk.shutdown()
           sdk.delegate = nil
           self.session = nil; Self.owner = nil; Self.configurationKey = nil
@@ -227,14 +224,14 @@ public final class NuxieBridge: NSObject {
           let customerId = try required(arguments, "customerId")
           let normalizedCustomerId = customerId.trimmingCharacters(in: .whitespacesAndNewlines)
           if !sdk.isIdentified || sdk.getDistinctId() != normalizedCustomerId {
-            self.clearBreakoutCache()
+            self.clearWebSessionCache()
           }
           let options = try object(arguments["properties"])
           sdk.identify(customerId, userProperties: options["properties"] as? [String: Any],
             userPropertiesSetOnce: options["propertiesSetOnce"] as? [String: Any])
           resolve(nil)
         case "reset":
-          self.clearBreakoutCache()
+          self.clearWebSessionCache()
           await sdk.reset()
           resolve(nil)
         case "getIdentity":
@@ -279,21 +276,28 @@ public final class NuxieBridge: NSObject {
           let token = try required(arguments, "token")
           let result = try await sdk.redeemWebClaim(token: token)
           resolve(try encode(webClaimRedemptionDictionary(result)))
-        case "prepareWebBreakout":
-          let request = try parseBreakoutRequest(try object(arguments["request"]))
-          let prepared = try await sdk.prepareWebBreakout(request)
-          self.cacheBreakoutSession(prepared)
-          resolve(try encode(webBreakoutSessionDictionary(prepared)))
-        case "openWebBreakout":
-          let input = try object(arguments["breakoutSession"])
-          let resolved = try self.resolveBreakoutSession(input)
-          try await sdk.openWebBreakout(resolved)
+        case "prepareWebSession":
+          let request = try parseWebSessionRequest(try object(arguments["request"]))
+          let prepared = try await sdk.prepareWebSession(request)
+          self.cacheWebSession(prepared)
+          resolve(try encode(webSessionDictionary(prepared)))
+        case "openPreparedWebSession":
+          let input = try object(arguments["webSession"])
+          let resolved = try self.resolveWebSession(input)
+          try await sdk.openWebSession(resolved)
           resolve(nil)
-        case "startWebBreakout":
-          let request = try parseBreakoutRequest(try object(arguments["request"]))
-          let started = try await sdk.startWebBreakout(request)
-          self.cacheBreakoutSession(started)
-          resolve(try encode(webBreakoutSessionDictionary(started)))
+        case "openWebSession":
+          let request = try parseWebSessionRequest(try object(arguments["request"]))
+          let opened = try await sdk.openWebSession(request)
+          self.cacheWebSession(opened)
+          resolve(try encode(webSessionDictionary(opened)))
+        case "getWebSessionStatus":
+          let sessionId = try required(arguments, "sessionId")
+          let status = try await sdk.getWebSessionStatus(sessionId: sessionId)
+          resolve(try encode(webSessionStatusDictionary(status)))
+        case "reconcilePendingWebSession":
+          await sdk.reconcilePendingWebSession()
+          resolve(nil)
         case "hasFeature":
           let options = try object(arguments["options"])
           let requiredBalance = try optionalInt(options["requiredBalance"]) ?? 1
@@ -382,39 +386,41 @@ public final class NuxieBridge: NSObject {
     }
   }
 
-  @MainActor private func cacheBreakoutSession(_ session: WebBreakoutSession) {
-    if cachedBreakoutSessions[session.breakoutId] == nil {
-      cachedBreakoutOrder.append(session.breakoutId)
+  @MainActor private func cacheWebSession(_ session: WebSession) {
+    if cachedWebSessions[session.sessionId] == nil {
+      cachedWebSessionOrder.append(session.sessionId)
     }
-    cachedBreakoutSessions[session.breakoutId] = session
-    while cachedBreakoutOrder.count > 64 {
-      let oldest = cachedBreakoutOrder.removeFirst()
-      cachedBreakoutSessions.removeValue(forKey: oldest)
+    cachedWebSessions[session.sessionId] = session
+    while cachedWebSessionOrder.count > 64 {
+      let oldest = cachedWebSessionOrder.removeFirst()
+      cachedWebSessions.removeValue(forKey: oldest)
     }
   }
 
-  @MainActor private func clearBreakoutCache() {
-    cachedBreakoutSessions.removeAll()
-    cachedBreakoutOrder.removeAll()
+  @MainActor private func clearWebSessionCache() {
+    cachedWebSessions.removeAll()
+    cachedWebSessionOrder.removeAll()
   }
 
-  @MainActor private func resolveBreakoutSession(_ input: [String: Any]) throws -> WebBreakoutSession {
-    let breakoutId = try required(input, "breakoutId")
-    let rawUrl = try required(input, "entryUrl")
-    guard let entryURL = URL(string: rawUrl) else {
-      throw failure("invalidArgument", "Invalid entryUrl")
+  @MainActor private func resolveWebSession(_ input: [String: Any]) throws -> WebSession {
+    let sessionId = try required(input, "sessionId")
+    let rawUrl = try required(input, "sessionUrl")
+    guard let sessionUrl = URL(string: rawUrl) else {
+      throw failure("invalidArgument", "Invalid sessionUrl")
     }
     guard let expiresAtMs = try optionalInt64(input["expiresAtMs"]) else {
       throw failure("invalidArgument", "Missing or invalid expiresAtMs")
     }
-    if let cached = cachedBreakoutSessions[breakoutId],
-       cached.entryURL.absoluteString == entryURL.absoluteString,
-       Int64((cached.expiresAt.timeIntervalSince1970 * 1_000).rounded()) == expiresAtMs {
+    let precreatedStripeSessionId = try optionalString(input["precreatedStripeSessionId"])
+    if let cached = cachedWebSessions[sessionId],
+       cached.sessionUrl.absoluteString == sessionUrl.absoluteString,
+       Int64((cached.expiresAt.timeIntervalSince1970 * 1_000).rounded()) == expiresAtMs,
+       cached.precreatedStripeSessionId == precreatedStripeSessionId {
       return cached
     }
     throw WebFunnelError(
-      code: "breakout_identity_mismatch",
-      message: "Breakout checkout session is no longer active or belongs to a different account; prepare a fresh session.",
+      code: "web_session_identity_mismatch",
+      message: "Web session is no longer active or belongs to a different account; prepare a fresh session.",
       isRetryable: false
     )
   }
@@ -472,46 +478,99 @@ private func optionalInt64(_ raw: Any?) throws -> Int64? {
   }
   return number.int64Value
 }
-private func parseBreakoutRequest(_ input: [String: Any]) throws -> WebBreakoutRequest {
-  let experienceId = try required(input, "experienceId")
-  let productId = try required(input, "productId")
-  let variantId = try optionalString(input["variantId"])
+private func parseWebJSONValue(_ raw: Any, field: String) throws -> WebJSONValue {
+  if raw is NSNull {
+    return .null
+  }
+  if let str = raw as? String {
+    return .string(str)
+  }
+  if let num = raw as? NSNumber {
+    if CFGetTypeID(num) == CFBooleanGetTypeID() {
+      return .bool(num.boolValue)
+    }
+    let dbl = num.doubleValue
+    if !dbl.isFinite {
+      throw failure("invalidArgument", "\(field) must be finite")
+    }
+    let signed = num.int64Value
+    if !CFNumberIsFloatType(num), NSNumber(value: signed).compare(num) == .orderedSame,
+       let intVal = Int(exactly: signed) {
+      return .int(intVal)
+    }
+    if floor(dbl) == dbl, dbl >= -9_007_199_254_740_991.0, dbl <= 9_007_199_254_740_991.0,
+       let intVal = Int(exactly: Int64(dbl)) {
+      return .int(intVal)
+    }
+    return .double(dbl)
+  }
+  if let arr = raw as? [Any] {
+    return .array(try arr.enumerated().map { idx, item in
+      try parseWebJSONValue(item, field: "\(field)[\(idx)]")
+    })
+  }
+  if let dict = raw as? [String: Any] {
+    var mapped: [String: WebJSONValue] = [:]
+    mapped.reserveCapacity(dict.count)
+    for (key, item) in dict {
+      mapped[key] = try parseWebJSONValue(item, field: "\(field).\(key)")
+    }
+    return .object(mapped)
+  }
+  throw failure("invalidArgument", "\(field) must be a JSON value")
+}
+private func parseWebSessionRequest(_ input: [String: Any]) throws -> WebSessionRequest {
+  let authoredExperienceId = try optionalString(input["authoredExperienceId"])
+  let experienceId = try optionalString(input["experienceId"])
+  let experienceVersionId = try optionalString(input["experienceVersionId"])
+  let targetRoute = try optionalString(input["targetRoute"])
+  let productId = try optionalString(input["productId"])
   let locale = try optionalString(input["locale"])
   let customerEmail = try optionalString(input["customerEmail"])
-  var screenState: [String: AppActionValue] = [:]
-  if let rawState = input["screenState"], !(rawState is NSNull) {
-    guard let map = rawState as? [String: Any] else {
-      throw failure("invalidArgument", "screenState must be an object")
+  let targetQuery: String?
+  if let rawQuery = input["targetQuery"], !(rawQuery is NSNull) {
+    guard let q = rawQuery as? String else {
+      throw failure("invalidArgument", "targetQuery must be a string")
     }
-    for (key, item) in map {
-      if let str = item as? String {
-        screenState[key] = .string(str)
-      } else if let num = item as? NSNumber {
-        if CFGetTypeID(num) == CFBooleanGetTypeID() {
-          screenState[key] = .bool(num.boolValue)
-        } else {
-          let dbl = num.doubleValue
-          if !dbl.isFinite { throw failure("invalidArgument", "screenState.\(key) must be finite") }
-          let signed = num.int64Value
-          if !CFNumberIsFloatType(num), NSNumber(value: signed).compare(num) == .orderedSame {
-            screenState[key] = .int(Int(signed))
-          } else if floor(dbl) == dbl, dbl >= -9_007_199_254_740_991.0, dbl <= 9_007_199_254_740_991.0 {
-            screenState[key] = .int(Int(dbl))
-          } else {
-            screenState[key] = .double(dbl)
-          }
-        }
-      } else {
-        throw failure("invalidArgument", "screenState.\(key) must be a scalar value")
-      }
-    }
+    targetQuery = q.isEmpty ? nil : q
+  } else {
+    targetQuery = nil
   }
-  return WebBreakoutRequest(
+  var targetParams: [String: String]?
+  if let rawParams = input["targetParams"], !(rawParams is NSNull) {
+    guard let map = rawParams as? [String: Any] else {
+      throw failure("invalidArgument", "targetParams must be an object")
+    }
+    var parsed: [String: String] = [:]
+    for (key, item) in map {
+      guard let str = item as? String else {
+        throw failure("invalidArgument", "targetParams.\(key) must be a string")
+      }
+      parsed[key] = str
+    }
+    targetParams = parsed
+  }
+  var persistedState: [String: WebJSONValue]?
+  if let rawState = input["persistedState"], !(rawState is NSNull) {
+    guard let map = rawState as? [String: Any] else {
+      throw failure("invalidArgument", "persistedState must be an object")
+    }
+    var parsed: [String: WebJSONValue] = [:]
+    for (key, item) in map {
+      parsed[key] = try parseWebJSONValue(item, field: "persistedState.\(key)")
+    }
+    persistedState = parsed
+  }
+  return WebSessionRequest(
+    authoredExperienceId: authoredExperienceId,
     experienceId: experienceId,
+    experienceVersionId: experienceVersionId,
+    targetRoute: targetRoute,
+    targetParams: targetParams,
+    targetQuery: targetQuery,
+    persistedState: persistedState,
     productId: productId,
-    variantId: variantId,
     locale: locale,
-    screenState: screenState,
     customerEmail: customerEmail
   )
 }

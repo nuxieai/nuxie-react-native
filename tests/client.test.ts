@@ -16,7 +16,7 @@ describe('client lifecycle', () => {
     const status = client.getStatus();
     expect(status.state).toBe('configured');
     if (status.state === 'configured') {
-      expect(status.versions).toEqual({ wrapper: '0.11.0', native: '0.11.0', contract: 3 });
+      expect(status.versions).toEqual({ wrapper: '0.12.0', native: '0.12.0', contract: 3 });
     }
     await expect(client.configure({ ...config, environment: 'development' })).rejects.toMatchObject({ code: 'alreadyConfigured' });
   });
@@ -192,7 +192,7 @@ test('an external completion from an old session cannot settle a new native requ
   expect(native.calls.filter(c => c.method === 'completeRestore')).toHaveLength(0);
 });
 
-describe('Web Funnel and Breakout APIs', () => {
+describe('Web Funnel and Web Surface Session APIs', () => {
   test('canHandleWebClaimUrl works before configure and forwards custom query param', async () => {
     const { native, client } = harness();
     expect(await client.canHandleWebClaimUrl('https://demo.nuxie.app/r/abcdefghijklmnop')).toBe(true);
@@ -204,14 +204,7 @@ describe('Web Funnel and Breakout APIs', () => {
     expect(JSON.parse(String(forwarded[1]?.args[1]))).toEqual({ claimQueryParameter: 'custom_claim' });
   });
 
-  test('forwards webCheckoutRouting configuration option', async () => {
-    const { native, client } = harness();
-    await client.configure({ ...config, webCheckoutRouting: 'prefer_web_breakout' });
-    const configured = JSON.parse(String(native.calls[0]?.args[0]));
-    expect(configured.webCheckoutRouting).toBe('prefer_web_breakout');
-  });
-
-  test('handleDeepLink, handleIntent, redeemWebClaim, prepare/open/startWebBreakout round-trip cleanly', async () => {
+  test('handleDeepLink, handleIntent, redeemWebClaim, and Web Surface Session APIs round-trip cleanly', async () => {
     const { native, client } = harness();
     await client.configure(config);
 
@@ -220,69 +213,87 @@ describe('Web Funnel and Breakout APIs', () => {
 
     const redeemed = await client.handleDeepLink('https://demo.nuxie.app/r/tok_abc');
     expect(redeemed?.status).toBe('redeemed');
-    expect(redeemed?.isBreakoutReturn).toBe(false);
+    expect(redeemed?.isWebSessionReturn).toBe(false);
     expect(redeemed?.webContext?.quizAnswers).toEqual({ goal: 'focus', streak: 7, pro: true });
     expect(Object.isFrozen(redeemed)).toBe(true);
 
     expect(await client.handleIntent({ claimQueryParameter: 'claim' })).toBeNull();
 
-    const breakoutClaim = await client.redeemWebClaim('tok_breakout_123');
-    expect(breakoutClaim.isBreakoutReturn).toBe(true);
-    expect(breakoutClaim.breakoutId).toBe('brk_123');
+    const sessionClaim = await client.redeemWebClaim('tok_session_123');
+    expect(sessionClaim.isWebSessionReturn).toBe(true);
+    expect(sessionClaim.sessionId).toBe('wss_123');
+    expect(sessionClaim.returnRoute).toBe('confirm');
+    expect(sessionClaim.returnMode).toBe('replace');
+    expect(sessionClaim.persistedState).toEqual({ plan: 'yearly', steps: [1, 2] });
 
-    const prepared = await client.prepareWebBreakout({
-      experienceId: 'exp_paywall',
+    const prepared = await client.prepareWebSession({
+      authoredExperienceId: 'exp_onboarding',
+      targetRoute: 'checkout',
+      targetParams: { plan: 'yearly' },
+      targetQuery: 'promo=launch',
+      persistedState: { plan: 'yearly', discount: 40, nested: { annual: true } },
       productId: 'price_yearly',
-      screenState: { plan: 'yearly', discount: 40, annual: true },
       customerEmail: 'alice@example.com',
     });
     expect(prepared).toEqual({
-      breakoutId: 'brk_123',
-      entryUrl: 'https://demo.nuxie.app/b/brk_entry_123',
+      sessionId: 'wss_123',
+      sessionUrl: 'https://demo.nuxie.app/s/tok_123',
       expiresAtMs: 1_800_000_600_000,
+      precreatedStripeSessionId: 'cs_test_123',
     });
-    await client.openWebBreakout(prepared);
-    const started = await client.startWebBreakout({ experienceId: 'exp_paywall', productId: 'price_yearly' });
-    expect(started.breakoutId).toBe('brk_456');
+    await client.openWebSession(prepared);
+    expect(native.calls.at(-1)?.method).toBe('openPreparedWebSession');
+
+    const opened = await client.openWebSession({ experienceId: 'exp_paywall', productId: 'price_yearly' });
+    expect(opened.sessionId).toBe('wss_456');
+
+    const sessionStatus = await client.getWebSessionStatus('wss_123');
+    expect(sessionStatus.status).toBe('completed');
+    expect(sessionStatus.returnMode).toBe('replace');
+    expect(sessionStatus.claimToken).toBe('tok_return_123');
+    expect(Object.isFrozen(sessionStatus)).toBe(true);
+
+    await client.reconcilePendingWebSession();
+    expect(native.calls.at(-1)?.method).toBe('reconcilePendingWebSession');
 
     const received: unknown[] = [];
     const off = client.onWebClaimRedeemed(value => received.push(value));
-    native.emit('webClaimRedeemed', breakoutClaim);
-    expect(received).toEqual([breakoutClaim]);
+    native.emit('webClaimRedeemed', sessionClaim);
+    expect(received).toEqual([sessionClaim]);
     native.emit('features', { state: 'ready', identityGeneration: '2', revision: '1', all: {} });
     // Stale identity generation (< 2) is dropped
-    native.emit('webClaimRedeemed', { ...breakoutClaim, identityGeneration: '1' });
+    native.emit('webClaimRedeemed', { ...sessionClaim, identityGeneration: '1' });
     expect(received).toHaveLength(1);
     // Current identity generation is delivered
-    native.emit('webClaimRedeemed', { ...breakoutClaim, identityGeneration: '2' });
+    native.emit('webClaimRedeemed', { ...sessionClaim, identityGeneration: '2' });
     expect(received).toHaveLength(2);
     // Suppressed while identify is in flight
     let releaseIdentify!: () => void;
     native.module.identify = () => new Promise<void>(resolve => { releaseIdentify = resolve; });
     const pendingIdentify = client.identify('user_2');
-    native.emit('webClaimRedeemed', { ...breakoutClaim, identityGeneration: '2' });
+    native.emit('webClaimRedeemed', { ...sessionClaim, identityGeneration: '2' });
     expect(received).toHaveLength(2);
     releaseIdentify();
     await pendingIdentify;
     // Still dropped AFTER identify resolves until features.identityGeneration advances (async Android queue)
-    native.emit('webClaimRedeemed', { ...breakoutClaim, identityGeneration: '2' });
+    native.emit('webClaimRedeemed', { ...sessionClaim, identityGeneration: '2' });
     expect(received).toHaveLength(2);
     // Delivered once generation advances to 3
     native.emit('features', { state: 'ready', identityGeneration: '3', revision: '1', all: {} });
-    native.emit('webClaimRedeemed', { ...breakoutClaim, identityGeneration: '3' });
+    native.emit('webClaimRedeemed', { ...sessionClaim, identityGeneration: '3' });
     expect(received).toHaveLength(3);
     off();
-    native.emit('webClaimRedeemed', { ...breakoutClaim, identityGeneration: '3' });
+    native.emit('webClaimRedeemed', { ...sessionClaim, identityGeneration: '3' });
     expect(received).toHaveLength(3);
 
-    // Same-customer property-only identify does not abort an in-flight startWebBreakout
-    let releaseStart!: (value: string) => void;
-    native.module.startWebBreakout = () => new Promise<string>(resolve => { releaseStart = resolve; });
+    // Same-customer property-only identify does not abort an in-flight openWebSession
+    let releaseOpen!: (value: string) => void;
+    native.module.openWebSession = () => new Promise<string>(resolve => { releaseOpen = resolve; });
     native.module.identify = async () => undefined;
-    const inflightStart = client.startWebBreakout({ experienceId: 'exp_paywall', productId: 'price_yearly' });
+    const inflightOpen = client.openWebSession({ experienceId: 'exp_paywall', productId: 'price_yearly' });
     await client.identify('user_2', { properties: { plan: 'pro' } });
-    releaseStart(JSON.stringify({ breakoutId: 'brk_same_user', entryUrl: 'https://demo.nuxie.app/b/brk_same_user', expiresAtMs: 1_800_000_900_000 }));
-    expect((await inflightStart).breakoutId).toBe('brk_same_user');
+    releaseOpen(JSON.stringify({ sessionId: 'wss_same_user', sessionUrl: 'https://demo.nuxie.app/s/tok_same_user', expiresAtMs: 1_800_000_900_000, precreatedStripeSessionId: null }));
+    expect((await inflightOpen).sessionId).toBe('wss_same_user');
 
     // Rejected WebFunnelError from previous customer becomes staleOperation after customer switch
     let rejectClaim!: (error: Error) => void;
@@ -295,11 +306,13 @@ describe('Web Funnel and Breakout APIs', () => {
     rejectClaim(oldErr);
     await expect(inflightClaim).rejects.toMatchObject({ code: 'staleOperation' });
 
-    // Non-plain screenState maps (e.g., Map) are rejected
-    await expect(client.prepareWebBreakout({
+    // Invalid WebSessionRequest payloads are rejected before native invocation
+    await expect(client.prepareWebSession({})).rejects.toMatchObject({ code: 'invalidArgument' });
+    await expect(client.prepareWebSession({ targetRoute: 'checkout' })).rejects.toMatchObject({ code: 'invalidArgument' });
+    await expect(client.prepareWebSession({
       experienceId: 'exp_paywall',
       productId: 'price_yearly',
-      screenState: new Map([['plan', 'yearly']]) as unknown as Record<string, string>,
+      persistedState: new Map([['plan', 'yearly']]) as unknown as Record<string, string>,
     })).rejects.toMatchObject({ code: 'invalidArgument' });
   });
 
@@ -332,5 +345,71 @@ describe('Web Funnel and Breakout APIs', () => {
       expect(webErr.retryAfterMs).toBe(2500);
       expect(webErr.isRetryable).toBe(false);
     }
+  });
+});
+
+describe('client.diagnose()', () => {
+  test('flags unconfigured and failed states with actionable hints and never throws', async () => {
+    const { native, client } = harness();
+
+    const before = await client.diagnose();
+    expect(before.sdkVersion).toBe('0.12.0');
+    expect(before.configured).toBe(false);
+    expect(before.status).toBe('unconfigured');
+    expect(before.distinctId).toBeNull();
+    expect(before.featureCount).toBe(0);
+    expect(before.lastError).toBeNull();
+    expect(before.hints.some(h => h.includes('not configured'))).toBe(true);
+    expect(Object.isFrozen(before)).toBe(true);
+
+    native.module.configure = async () => {
+      throw new Error('invalid api key');
+    };
+    await expect(client.configure(config)).rejects.toThrow('invalid api key');
+
+    const failed = await client.diagnose();
+    expect(failed.configured).toBe(false);
+    expect(failed.status).toBe('failed');
+    expect(failed.lastError?.message).toBe('invalid api key');
+    expect(failed.hints.some(h => h.includes('configuration failed'))).toBe(true);
+  });
+
+  test('reports live identity, anonymous hint, feature counts, and recorded errors when configured', async () => {
+    const { native, client } = harness();
+    native.module.getIdentity = async () =>
+      JSON.stringify({ distinctId: 'anon-123', anonymousId: 'anon-123', isIdentified: false });
+    await client.configure(config);
+
+    const anonDiag = await client.diagnose();
+    expect(anonDiag.configured).toBe(true);
+    expect(anonDiag.status).toBe('configured');
+    expect(anonDiag.nativeVersion).toBe('0.12.0');
+    expect(anonDiag.distinctId).toBe('anon-123');
+    expect(anonDiag.isIdentified).toBe(false);
+    expect(anonDiag.featureCount).toBe(0);
+    expect(anonDiag.hints.some(h => h.includes('anonymous'))).toBe(true);
+    expect(anonDiag.hints.some(h => h.includes('unknown'))).toBe(true);
+
+    native.module.getIdentity = async () =>
+      JSON.stringify({ distinctId: 'user-42', anonymousId: 'anon-123', isIdentified: true });
+    await client.identify('user-42');
+    native.snapshot({ ...empty, revision: '2', state: 'ready', all: { premium: premiumMeter, a: aMeter } });
+
+    const healthy = await client.diagnose();
+    expect(healthy.distinctId).toBe('user-42');
+    expect(healthy.isIdentified).toBe(true);
+    expect(healthy.featureState).toBe('ready');
+    expect(healthy.featureCount).toBe(2);
+    expect(healthy.lastError).toBeNull();
+    expect(healthy.hints).toEqual([]);
+
+    // Listener error gets recorded in lastError and surfaced in hints.
+    client.onFeatureChange(() => {
+      throw new Error('listener boom');
+    });
+    native.emit('featureChange', { featureId: 'premium', oldValue: null, newValue: premiumMeter });
+    const withErr = await client.diagnose();
+    expect(withErr.lastError?.message).toBe('listener boom');
+    expect(withErr.hints.some(h => h.includes('listener boom'))).toBe(true);
   });
 });

@@ -18,12 +18,16 @@ import com.facebook.react.viewmanagers.NuxViewManagerInterface
  * 1. Re-measures and re-lays out asynchronously added native [NuxSurfaceView]
  *    children inside React Native's `ReactViewGroup` (whose `requestLayout()`
  *    is a no-op outside Yoga commits).
- * 2. Forwards Android Back presses to [NuxSurfaceView.handleBackPress] while
- *    attached and visible, falling through to React Native / Activity back
- *    handling whenever Nux does not consume the event.
+ * 2. Forwards Android Back presses to the active inline session via
+ *    [NuxStandaloneBridge.handleBackPress] while attached and visible, falling
+ *    through to React Native / Activity back handling whenever Nux does not
+ *    consume the event.
  */
 class NuxSurfaceHostView(context: Context) : FrameLayout(context) {
-  val surfaceView: NuxSurfaceView = NuxSurfaceView(context)
+  internal var activeSessionId: String? = null
+  val surfaceView: NuxSurfaceView?
+    get() = activeSessionId?.let(NuxStandaloneBridge::inlineSurfaceView)
+
   private var layoutScheduled = false
   private var backCallback: OnBackPressedCallback? = null
 
@@ -35,13 +39,6 @@ class NuxSurfaceHostView(context: Context) : FrameLayout(context) {
       MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY),
     )
     layout(left, top, right, bottom)
-  }
-
-  init {
-    addView(
-      surfaceView,
-      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
-    )
   }
 
   override fun requestLayout() {
@@ -75,7 +72,8 @@ class NuxSurfaceHostView(context: Context) : FrameLayout(context) {
     val dispatcher = findBackDispatcherOwner(context)?.onBackPressedDispatcher ?: return
     val callback = object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
-        if (isAttachedToWindow && isShown && surfaceView.handleBackPress()) {
+        val sessionId = activeSessionId
+        if (isAttachedToWindow && isShown && sessionId != null && NuxStandaloneBridge.handleBackPress(sessionId)) {
           return
         }
         isEnabled = false
@@ -121,12 +119,14 @@ class NuxViewManager : SimpleViewManager<NuxSurfaceHostView>(), NuxViewManagerIn
     NuxSurfaceHostView(context.currentActivity ?: context)
 
   override fun setStartPayloadJson(view: NuxSurfaceHostView, value: String?) {
-    NuxStandaloneBridge.mountInlineView(view.surfaceView, value)
+    view.activeSessionId = NuxStandaloneBridge.mountInlineView(view, value)
+    view.requestLayout()
   }
 
   override fun onDropViewInstance(view: NuxSurfaceHostView) {
     view.cleanup()
-    NuxStandaloneBridge.unmountInlineView(view.surfaceView)
+    view.activeSessionId = null
+    NuxStandaloneBridge.unmountInlineView(view)
     super.onDropViewInstance(view)
   }
 

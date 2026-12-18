@@ -29,10 +29,25 @@ export type {
   NuxStoreErrorCode,
   NuxStoreDelegate,
   NuxOutcome,
+  NuxIntrinsicSize,
   NuxConfiguration,
   NuxPresentationHandle,
   NuxViewRef,
 } from './nux-types';
+export {
+  createRevenueCatPurchaseController,
+  createSuperwallPurchaseController,
+} from './adapters/purchase-controllers';
+export type {
+  RevenueCatCustomerInfoLike,
+  RevenueCatPurchaseControllerOptions,
+  RevenueCatPurchasesLike,
+  RevenueCatStoreProductLike,
+  RevenueCatSubscriptionOptionLike,
+  SuperwallPurchaseDelegateLike,
+  SuperwallPurchaseResultLike,
+  SuperwallRestorationResultLike,
+} from './adapters/purchase-controllers';
 export { NuxieProvider, useNuxie, useNuxieStatus, useFeatures, useFeature, useNuxieFeatureChange, useNuxieAppAction, useNuxieWebClaim } from './react-context';
 export type { NuxieProviderProps } from './react-context';
 export type * from './types';
