@@ -83,6 +83,8 @@ internal object NuxStandaloneBridge {
   private val inlineViews = ConcurrentHashMap<String, NuxSurfaceView>()
   private val viewSessionIds: MutableMap<NuxSurfaceView, String> =
     Collections.synchronizedMap(IdentityHashMap())
+  private val callbackLock = Any()
+  private val invalidatedSessions = LinkedHashSet<String>()
   private val pendingExterns = ConcurrentHashMap<String, Pending<NuxExternResult>>()
   private val pendingStoreProducts =
     ConcurrentHashMap<String, Pending<Result<NuxStoreProduct?>>>()
@@ -107,6 +109,19 @@ internal object NuxStandaloneBridge {
     return token
   }
 
+  private fun markSessionInvalidatedLocked(sessionId: String) {
+    if (invalidatedSessions.add(sessionId) && invalidatedSessions.size > 256) {
+      val iterator = invalidatedSessions.iterator()
+      if (iterator.hasNext()) {
+        iterator.next()
+        iterator.remove()
+      }
+    }
+  }
+
+  private fun isSessionCallbackInvalidatedLocked(sessionId: String): Boolean =
+    emitters.isEmpty() || invalidatedSessions.contains(sessionId)
+
   fun unregisterEmitter(token: String) {
     emitters.remove(token)
     val owned = ArrayList<String>()
@@ -118,6 +133,11 @@ internal object NuxStandaloneBridge {
         iter.remove()
       }
     }
+    synchronized(callbackLock) {
+      for (sid in owned) {
+        markSessionInvalidatedLocked(sid)
+      }
+    }
     if (emitters.isEmpty()) {
       cancelAll("runtime_invalidated")
     } else if (owned.isNotEmpty()) {
@@ -126,7 +146,7 @@ internal object NuxStandaloneBridge {
         cancelPending(sid, "runtime_invalidated")
         val removed = sessions.remove(sid)
         when (removed) {
-          is ActiveSession.Modal -> scope.launch { runCatching { removed.handle.dismiss("runtime_invalidated") } }
+          is ActiveSession.Modal -> scope.launch { runCatching { removed.handle.teardown() } }
           is ActiveSession.Inline -> disposeView(sid)
           null -> if (inlineViews.containsKey(sid)) disposeView(sid)
         }
@@ -394,22 +414,44 @@ internal object NuxStandaloneBridge {
   }
 
   private fun cancelAll(reason: String) {
-    val activeSessions = sessions.values.toList()
+    val activeEntries = sessions.entries.toList()
+    val activeSessions = activeEntries.map { it.value }
+    val activeIds = HashSet<String>()
+    activeEntries.forEach { activeIds.add(it.key) }
+    activeIds.addAll(sessionEmitters.keys)
+    activeIds.addAll(inlineViews.keys)
     sessions.clear()
     pendingInlineOps.clear()
     sessionEmitters.clear()
     val views = inlineViews.values.toList()
     inlineViews.clear()
     viewSessionIds.clear()
+    val drainedExterns: List<Pending<NuxExternResult>>
+    val drainedProducts: List<Pending<Result<NuxStoreProduct?>>>
+    val drainedHas: List<Pending<Result<Boolean>>>
+    val drainedStatuses: List<Pending<NuxStorePurchaseStatus>>
+    synchronized(callbackLock) {
+      for (sid in activeIds) {
+        markSessionInvalidatedLocked(sid)
+      }
+      drainedExterns = pendingExterns.values.toList()
+      pendingExterns.clear()
+      drainedProducts = pendingStoreProducts.values.toList()
+      pendingStoreProducts.clear()
+      drainedHas = pendingStoreHas.values.toList()
+      pendingStoreHas.clear()
+      drainedStatuses = pendingStoreStatuses.values.toList()
+      pendingStoreStatuses.clear()
+    }
     for (session in activeSessions) {
       if (session is ActiveSession.Modal) {
-        scope.launch { runCatching { session.handle.dismiss(reason) } }
+        scope.launch { runCatching { session.handle.teardown() } }
       }
     }
     for (view in views) {
       scope.launch { runCatching { view.teardown() } }
     }
-    pendingExterns.values.forEach {
+    drainedExterns.forEach {
       it.deferred.complete(
         NuxExternResult.Failure(
           code = NuxFailureCode.REFUSED,
@@ -418,19 +460,15 @@ internal object NuxStandaloneBridge {
         ),
       )
     }
-    pendingExterns.clear()
-    pendingStoreProducts.values.forEach {
+    drainedProducts.forEach {
       it.deferred.complete(Result.failure(NuxStoreError.Other(reason)))
     }
-    pendingStoreProducts.clear()
-    pendingStoreHas.values.forEach {
+    drainedHas.forEach {
       it.deferred.complete(Result.failure(NuxStoreError.Other(reason)))
     }
-    pendingStoreHas.clear()
-    pendingStoreStatuses.values.forEach {
+    drainedStatuses.forEach {
       it.deferred.complete(NuxStorePurchaseStatus.FAILED)
     }
-    pendingStoreStatuses.clear()
   }
 
   private fun cancelPending(sessionId: String, reason: String) {
@@ -484,7 +522,21 @@ internal object NuxStandaloneBridge {
   ): NuxExternResult {
     val requestId = UUID.randomUUID().toString()
     val deferred = CompletableDeferred<NuxExternResult>()
-    pendingExterns[requestId] = Pending(sessionId, deferred)
+    val admitted = synchronized(callbackLock) {
+      if (isSessionCallbackInvalidatedLocked(sessionId)) {
+        false
+      } else {
+        pendingExterns[requestId] = Pending(sessionId, deferred)
+        true
+      }
+    }
+    if (!admitted) {
+      return NuxExternResult.Failure(
+        code = NuxFailureCode.REFUSED,
+        reason = "runtime_invalidated",
+        message = "React Native bridge detached.",
+      )
+    }
     val payload = JSONObject()
       .put("requestId", requestId)
       .put("sessionId", sessionId)
@@ -513,7 +565,17 @@ internal object NuxStandaloneBridge {
   ): NuxStoreProduct? {
     val requestId = UUID.randomUUID().toString()
     val deferred = CompletableDeferred<Result<NuxStoreProduct?>>()
-    pendingStoreProducts[requestId] = Pending(sessionId, deferred)
+    val admitted = synchronized(callbackLock) {
+      if (isSessionCallbackInvalidatedLocked(sessionId)) {
+        false
+      } else {
+        pendingStoreProducts[requestId] = Pending(sessionId, deferred)
+        true
+      }
+    }
+    if (!admitted) {
+      throw NuxStoreError.Other("runtime_invalidated")
+    }
     emitStandaloneEvent(
       "nuxStoreRequest",
       JSONObject()
@@ -535,7 +597,17 @@ internal object NuxStandaloneBridge {
   private suspend fun requestStoreHas(sessionId: String, productId: String): Boolean {
     val requestId = UUID.randomUUID().toString()
     val deferred = CompletableDeferred<Result<Boolean>>()
-    pendingStoreHas[requestId] = Pending(sessionId, deferred)
+    val admitted = synchronized(callbackLock) {
+      if (isSessionCallbackInvalidatedLocked(sessionId)) {
+        false
+      } else {
+        pendingStoreHas[requestId] = Pending(sessionId, deferred)
+        true
+      }
+    }
+    if (!admitted) {
+      throw NuxStoreError.Other("runtime_invalidated")
+    }
     emitStandaloneEvent(
       "nuxStoreRequest",
       JSONObject()
@@ -561,7 +633,17 @@ internal object NuxStandaloneBridge {
   ): NuxStorePurchaseStatus {
     val requestId = UUID.randomUUID().toString()
     val deferred = CompletableDeferred<NuxStorePurchaseStatus>()
-    pendingStoreStatuses[requestId] = Pending(sessionId, deferred)
+    val admitted = synchronized(callbackLock) {
+      if (isSessionCallbackInvalidatedLocked(sessionId)) {
+        false
+      } else {
+        pendingStoreStatuses[requestId] = Pending(sessionId, deferred)
+        true
+      }
+    }
+    if (!admitted) {
+      return NuxStorePurchaseStatus.FAILED
+    }
     val payload = JSONObject()
       .put("requestId", requestId)
       .put("sessionId", sessionId)
@@ -756,12 +838,14 @@ internal object NuxStandaloneBridge {
       val enforceExpiration = obj.optBoolean("enforceExpiration", true)
       val clockSkewMs = obj.optLong("clockSkewToleranceMs", NuxTrustPolicy.Signed.DEFAULT_CLOCK_SKEW_MILLIS)
       val enforceMonotonic = obj.optBoolean("enforceMonotonicVersion", false)
-      val trustDomain = obj.optString("antiRollbackTrustDomain", "").trim().takeIf { it.isNotEmpty() }
-      if (enforceMonotonic && trustDomain != null) {
-        throw NuxBridgeFailure(
-          "unsupportedOperation",
-          "Android standalone Nux does not yet support domain-scoped anti-rollback watermarks across key rotation; omit antiRollbackTrustDomain or disable enforceMonotonicVersion.",
+      val trustDomain = if (obj.has("antiRollbackTrustDomain") && !obj.isNull("antiRollbackTrustDomain")) {
+        val raw = obj.get("antiRollbackTrustDomain")
+        raw as? String ?: throw NuxBridgeFailure(
+          "invalidTrustPolicy",
+          "Signed policy antiRollbackTrustDomain must be a string.",
         )
+      } else {
+        null
       }
       val watermarkFile = obj.optString("watermarkStoragePath", "").takeIf { it.isNotEmpty() }?.let(::File)
       NuxTrustPolicy.Signed(
@@ -772,6 +856,7 @@ internal object NuxStandaloneBridge {
         clockSkewToleranceMillis = clockSkewMs,
         enforceMonotonicVersion = enforceMonotonic,
         watermarkStoreFile = watermarkFile,
+        antiRollbackTrustDomain = trustDomain,
       )
     }
     else -> throw NuxBridgeFailure("invalidTrustPolicy", "Unknown NuxTrustPolicy kind '$kind'.")
