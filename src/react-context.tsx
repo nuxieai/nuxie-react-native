@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useSyncExternalStore } from 'react';
 import type { PropsWithChildren } from 'react';
+import type { WebFunnelError } from './errors';
 import type { AppAction, FeatureChange, FeatureSelection, NuxieClient, NuxieConfiguration, WebClaimRedemptionResult } from './types';
 import { nuxie } from './singleton';
 const Context = createContext<NuxieClient>(nuxie);
@@ -9,6 +10,7 @@ export interface NuxieProviderProps extends PropsWithChildren {
   onFeatureChange?: (change: FeatureChange) => void;
   onAppAction?: (action: AppAction) => void;
   onWebClaimRedeemed?: (result: WebClaimRedemptionResult) => void;
+  onWebClaimFailed?: (error: WebFunnelError) => void;
   onError?: (error: Error) => void;
 }
 export function NuxieProvider({ client = nuxie, configuration, children, ...handlers }: NuxieProviderProps) {
@@ -17,6 +19,7 @@ export function NuxieProvider({ client = nuxie, configuration, children, ...hand
     const off = [client.onFeatureChange(v => current.current.onFeatureChange?.(v)),
       client.onAppAction(v => current.current.onAppAction?.(v)),
       client.onWebClaimRedeemed(v => current.current.onWebClaimRedeemed?.(v)),
+      client.onWebClaimFailed(v => current.current.onWebClaimFailed?.(v)),
       client.onError(v => current.current.onError?.(v))];
     return () => off.forEach(unsubscribe => unsubscribe());
   }, [client]);
@@ -51,4 +54,8 @@ export function useNuxieAppAction(handler: (action: AppAction) => void) {
 export function useNuxieWebClaim(handler: (result: WebClaimRedemptionResult) => void) {
   const client = useNuxie(), current = useRef(handler); current.current = handler;
   useEffect(() => client.onWebClaimRedeemed(value => current.current(value)), [client]);
+}
+export function useNuxieWebClaimFailed(handler: (error: WebFunnelError) => void) {
+  const client = useNuxie(), current = useRef(handler); current.current = handler;
+  useEffect(() => client.onWebClaimFailed(value => current.current(value)), [client]);
 }

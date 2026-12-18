@@ -1,3 +1,5 @@
+import type { WebFunnelError } from './errors';
+
 /** JSON values accepted by event properties and identity attributes. */
 export type JsonValue = string | number | boolean | null | readonly JsonValue[] | JsonObject;
 export type JsonObject = { readonly [key: string]: JsonValue };
@@ -195,7 +197,8 @@ export interface NuxieClient {
   canHandleWebClaimUrl(url: string, options?: WebClaimLinkOptions): Promise<boolean>;
   handleDeepLink(url: string, options?: WebClaimLinkOptions): Promise<WebClaimRedemptionResult | null>;
   handleIntent(options?: WebClaimLinkOptions): Promise<WebClaimRedemptionResult | null>;
-  redeemWebClaim(token: string): Promise<WebClaimRedemptionResult>;
+  redeemWebClaimUrl(url: string, options?: WebClaimLinkOptions): Promise<WebClaimRedemptionResult>;
+  redeemWebClaimToken(token: string): Promise<WebClaimRedemptionResult>;
   prepareWebSession(request: WebSessionRequest): Promise<WebSession>;
   openWebSession(session: WebSession): Promise<void>;
   openWebSession(request: WebSessionRequest): Promise<WebSession>;
@@ -208,6 +211,7 @@ export interface NuxieClient {
   onFeatureChange(listener: (change: FeatureChange) => void): Unsubscribe;
   onAppAction(listener: (action: AppAction) => void): Unsubscribe;
   onWebClaimRedeemed(listener: (result: WebClaimRedemptionResult) => void): Unsubscribe;
+  onWebClaimFailed(listener: (error: WebFunnelError) => void): Unsubscribe;
   onError(listener: (error: Error) => void): Unsubscribe;
   diagnose(): Promise<NuxieDiagnostics>;
   shutdown(): Promise<void>;

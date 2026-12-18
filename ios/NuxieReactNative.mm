@@ -51,8 +51,11 @@ RCT_EXPORT_MODULE(Nuxie)
 - (void)handleIntent:(NSString *)session options:(NSString *)options resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_nuxieBridge invoke:@"handleIntent" arguments:@{@"session": session ?: [NSNull null], @"options": options ?: [NSNull null]} resolve:resolve reject:reject];
 }
-- (void)redeemWebClaim:(NSString *)session token:(NSString *)token resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
-  [_nuxieBridge invoke:@"redeemWebClaim" arguments:@{@"session": session ?: [NSNull null], @"token": token ?: [NSNull null]} resolve:resolve reject:reject];
+- (void)redeemWebClaimUrl:(NSString *)session url:(NSString *)url options:(NSString *)options resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"redeemWebClaimUrl" arguments:@{@"session": session ?: [NSNull null], @"url": url ?: [NSNull null], @"options": options ?: [NSNull null]} resolve:resolve reject:reject];
+}
+- (void)redeemWebClaimToken:(NSString *)session token:(NSString *)token resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_nuxieBridge invoke:@"redeemWebClaimToken" arguments:@{@"session": session ?: [NSNull null], @"token": token ?: [NSNull null]} resolve:resolve reject:reject];
 }
 - (void)prepareWebSession:(NSString *)session request:(NSString *)request resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_nuxieBridge invoke:@"prepareWebSession" arguments:@{@"session": session ?: [NSNull null], @"request": request ?: [NSNull null]} resolve:resolve reject:reject];

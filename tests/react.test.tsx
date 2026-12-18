@@ -2,7 +2,8 @@ import { expect, test } from 'bun:test';
 import React, { StrictMode } from 'react';
 import { act, create } from 'react-test-renderer';
 import type { ReactTestRenderer } from 'react-test-renderer';
-import { NuxieProvider, useFeature, useNuxieFeatureChange, useNuxieWebClaim } from '../src/react-context';
+import { NuxieProvider, useFeature, useNuxieFeatureChange, useNuxieWebClaim, useNuxieWebClaimFailed } from '../src/react-context';
+import { WebFunnelError } from '../src/errors';
 import { createClient } from '../src/client';
 import { config, empty, fixture, meter } from './native-fixture';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -45,12 +46,14 @@ test('event hooks use the latest callback and unsubscribe on unmount', async () 
   expect(values).toEqual(['new']);
 });
 
-test('useNuxieWebClaim delivers redeemed claims and unsubscribes on unmount', async () => {
+test('useNuxieWebClaim and useNuxieWebClaimFailed deliver claim events and unsubscribe on unmount', async () => {
   const native = fixture(), client = createClient(async () => ({ module: native.module, platform: 'ios' }));
   await client.configure(config);
   const claims: string[] = [];
+  const failures: WebFunnelError[] = [];
   function ClaimListener() {
     useNuxieWebClaim(result => claims.push(result.kind));
+    useNuxieWebClaimFailed(error => failures.push(error));
     return null;
   }
   let tree!: ReactTestRenderer;
@@ -75,6 +78,14 @@ test('useNuxieWebClaim delivers redeemed claims and unsubscribes on unmount', as
     sessionId: null,
     cancelled: false,
   });
+  native.emit('webClaimFailed', {
+    code: 'claim_expired',
+    message: 'Claim expired',
+    statusCode: 410,
+    manageUrl: 'https://demo.nuxie.app/manage',
+    retryAfterMs: null,
+    isRetryable: false,
+  });
   await act(async () => tree.unmount());
   native.emit('webClaimRedeemed', {
     status: 'redeemed',
@@ -96,5 +107,16 @@ test('useNuxieWebClaim delivers redeemed claims and unsubscribes on unmount', as
     sessionId: 'wss_1',
     cancelled: false,
   });
+  native.emit('webClaimFailed', {
+    code: 'claim_used',
+    message: 'Claim already used',
+    statusCode: 410,
+    manageUrl: null,
+    retryAfterMs: null,
+    isRetryable: false,
+  });
   expect(claims).toEqual(['web_claim']);
+  expect(failures).toHaveLength(1);
+  expect(failures[0]).toBeInstanceOf(WebFunnelError);
+  expect(failures[0]?.code).toBe('claim_expired');
 });

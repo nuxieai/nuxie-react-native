@@ -73,8 +73,56 @@ export function fixture() {
       record('handleIntent', attachedSession, options);
       return JSON.stringify({ result: null });
     },
-    redeemWebClaim: async (attachedSession, token) => {
-      record('redeemWebClaim', attachedSession, token);
+    redeemWebClaimUrl: async (attachedSession, url, options) => {
+      record('redeemWebClaimUrl', attachedSession, url, options);
+      const parsedOptions = JSON.parse(options) as { claimQueryParameter?: string };
+      let hasToken = false;
+      try {
+        const parsed = new URL(url);
+        if (/^\/r\/[A-Za-z0-9_-]{16,256}$/.test(parsed.pathname)) {
+          hasToken = true;
+        } else {
+          const param = parsedOptions.claimQueryParameter ?? 'nuxie_claim';
+          const val = parsed.searchParams.get(param) ?? parsed.searchParams.get('nuxie_claim') ?? parsed.searchParams.get('deep_link_sub1');
+          hasToken = typeof val === 'string' && /^[A-Za-z0-9_-]{16,256}$/.test(val);
+        }
+      } catch {
+        hasToken = false;
+      }
+      if (!hasToken) {
+        const err = new Error('URL does not carry a valid web claim token.') as Error & { code?: string; userInfo?: Record<string, unknown> };
+        err.code = 'invalid_url';
+        err.userInfo = {
+          isWebFunnelError: true,
+          code: 'invalid_url',
+          message: 'URL does not carry a valid web claim token.',
+          isRetryable: false,
+        };
+        throw err;
+      }
+      return JSON.stringify({
+        status: 'redeemed',
+        outcome: 'same_person',
+        kind: 'web_session_return',
+        isWebSessionReturn: true,
+        personId: 'person_1',
+        verifiedEmail: 'alice@example.com',
+        stripeCustomerId: 'cus_123',
+        entitlements: { pro: true },
+        features: { pro: { active: true, unlimited: false, balance: 10, endsAtMs: null } },
+        customerProperties: { tier: 'yearly' },
+        webContext: null,
+        authoredExperienceId: 'exp_onboarding',
+        returnRoute: 'confirm',
+        returnParams: { step: '2' },
+        returnMode: 'replace',
+        persistedState: { plan: 'yearly', steps: [1, 2] },
+        sessionId: 'wss_123',
+        cancelled: false,
+      });
+    },
+    redeemWebClaimToken: async (attachedSession, token) => {
+      record('redeemWebClaimToken', attachedSession, token);
       return JSON.stringify({
         status: 'redeemed',
         outcome: 'same_person',

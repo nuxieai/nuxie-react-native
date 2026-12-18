@@ -45,6 +45,12 @@ final class NuxieDelegateBridge: NuxieDelegate {
     payload["identityGeneration"] = String(sdk.features.snapshot.identityGeneration)
     emit("webClaimRedeemed", payload)
   }
+
+  func nuxie(_ sdk: NuxieSDK, didFailWebClaim error: WebFunnelError) {
+    var payload = webFunnelErrorDictionary(error)
+    payload["identityGeneration"] = String(sdk.features.snapshot.identityGeneration)
+    emit("webClaimFailed", payload)
+  }
 }
 
 func featureAccessDictionary(_ access: FeatureAccess) -> [String: Any] {
@@ -97,6 +103,24 @@ func webClaimRedemptionDictionary(_ result: WebClaimRedemptionResult) -> [String
     "persistedState": nuxieNullable(result.persistedState?.mapValues(webJSONValue)),
     "sessionId": nuxieNullable(result.sessionId),
     "cancelled": result.cancelled,
+  ]
+}
+
+func webFunnelErrorDictionary(_ error: WebFunnelError) -> [String: Any] {
+  var retryAfterMs: Int64?
+  if let retryAfter = error.retryAfter {
+    let ms = (retryAfter * 1_000).rounded()
+    if ms.isFinite && ms >= 0 && ms < Double(Int64.max) {
+      retryAfterMs = Int64(ms)
+    }
+  }
+  return [
+    "code": error.code,
+    "message": error.message,
+    "statusCode": nuxieNullable(error.statusCode),
+    "manageUrl": nuxieNullable(error.manageURL?.absoluteString),
+    "retryAfterMs": nuxieNullable(retryAfterMs),
+    "isRetryable": error.isRetryable,
   ]
 }
 

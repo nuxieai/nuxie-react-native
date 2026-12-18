@@ -1,4 +1,4 @@
-import { NuxieError } from './errors';
+import { NuxieError, WebFunnelError } from './errors';
 import type {
   AppAction,
   FeatureAccess,
@@ -191,6 +191,15 @@ export function webClaimRedemption(value: unknown): WebClaimRedemptionResult {
     persistedState: nullable(v.persistedState, properties),
     sessionId: nullable(v.sessionId, string),
     cancelled: typeof v.cancelled === 'boolean' ? v.cancelled : false,
+  });
+}
+export function webFunnelError(value: unknown): WebFunnelError {
+  const v = object(value);
+  return new WebFunnelError(string(v.code), string(v.message), {
+    statusCode: nullable(v.statusCode, number),
+    manageUrl: nullable(v.manageUrl, string),
+    retryAfterMs: nullable(v.retryAfterMs, number),
+    isRetryable: bool(v.isRetryable),
   });
 }
 export function webSession(value: unknown): WebSession {

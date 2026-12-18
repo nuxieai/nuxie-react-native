@@ -204,7 +204,7 @@ describe('Web Funnel and Web Surface Session APIs', () => {
     expect(JSON.parse(String(forwarded[1]?.args[1]))).toEqual({ claimQueryParameter: 'custom_claim' });
   });
 
-  test('handleDeepLink, handleIntent, redeemWebClaim, and Web Surface Session APIs round-trip cleanly', async () => {
+  test('handleDeepLink, handleIntent, redeemWebClaimUrl, redeemWebClaimToken, and Web Surface Session APIs round-trip cleanly', async () => {
     const { native, client } = harness();
     await client.configure(config);
 
@@ -219,7 +219,16 @@ describe('Web Funnel and Web Surface Session APIs', () => {
 
     expect(await client.handleIntent({ claimQueryParameter: 'claim' })).toBeNull();
 
-    const sessionClaim = await client.redeemWebClaim('tok_session_123');
+    const urlClaim = await client.redeemWebClaimUrl('https://demo.nuxie.app/welcome?custom_claim=tok_session_123456', { claimQueryParameter: 'custom_claim' });
+    expect(urlClaim.isWebSessionReturn).toBe(true);
+    expect(urlClaim.sessionId).toBe('wss_123');
+    expect(urlClaim.customerProperties).toEqual({ tier: 'yearly' });
+    await expect(client.redeemWebClaimUrl('https://demo.nuxie.app/home')).rejects.toMatchObject({
+      name: 'WebFunnelError',
+      code: 'invalid_url',
+    });
+
+    const sessionClaim = await client.redeemWebClaimToken('tok_session_123456');
     expect(sessionClaim.isWebSessionReturn).toBe(true);
     expect(sessionClaim.sessionId).toBe('wss_123');
     expect(sessionClaim.returnRoute).toBe('confirm');
@@ -257,34 +266,79 @@ describe('Web Funnel and Web Surface Session APIs', () => {
     expect(native.calls.at(-1)?.method).toBe('reconcilePendingWebSession');
 
     const received: unknown[] = [];
+    const failed: WebFunnelError[] = [];
     const off = client.onWebClaimRedeemed(value => received.push(value));
+    const offFailed = client.onWebClaimFailed(error => failed.push(error));
+    const failurePayload = {
+      code: 'claim_expired',
+      message: 'Claim expired',
+      statusCode: 410,
+      manageUrl: 'https://demo.nuxie.app/manage',
+      retryAfterMs: null,
+      isRetryable: false,
+    };
     native.emit('webClaimRedeemed', sessionClaim);
+    native.emit('webClaimFailed', failurePayload);
     expect(received).toEqual([sessionClaim]);
+    expect(failed).toHaveLength(1);
+    expect(failed[0]).toBeInstanceOf(WebFunnelError);
+    expect(failed[0]?.code).toBe('claim_expired');
+
     native.emit('features', { state: 'ready', identityGeneration: '2', revision: '1', all: {} });
     // Stale identity generation (< 2) is dropped
     native.emit('webClaimRedeemed', { ...sessionClaim, identityGeneration: '1' });
+    native.emit('webClaimFailed', { ...failurePayload, identityGeneration: '1' });
     expect(received).toHaveLength(1);
+    expect(failed).toHaveLength(1);
     // Current identity generation is delivered
     native.emit('webClaimRedeemed', { ...sessionClaim, identityGeneration: '2' });
+    native.emit('webClaimFailed', { ...failurePayload, identityGeneration: '2' });
     expect(received).toHaveLength(2);
-    // Suppressed while identify is in flight
+    expect(failed).toHaveLength(2);
+
+    // First sign-in from anonymous preserves personGeneration: suppressed only while in flight,
+    // then delivered at unchanged generation once identify resolves
+    let releaseFirstSignIn!: () => void;
+    native.module.identify = () => new Promise<void>(resolve => { releaseFirstSignIn = resolve; });
+    const firstSignIn = client.identify('user_1');
+    native.emit('webClaimRedeemed', { ...sessionClaim, identityGeneration: '2' });
+    native.emit('webClaimFailed', { ...failurePayload, identityGeneration: '2' });
+    expect(received).toHaveLength(2);
+    expect(failed).toHaveLength(2);
+    releaseFirstSignIn();
+    await firstSignIn;
+    native.emit('webClaimRedeemed', { ...sessionClaim, identityGeneration: '2' });
+    native.emit('webClaimFailed', { ...failurePayload, identityGeneration: '2' });
+    expect(received).toHaveLength(3);
+    expect(failed).toHaveLength(3);
+
+    // Account switch from identified user increments personGeneration: suppressed while in flight
+    // AND after identify resolves until features.identityGeneration advances (async Android queue)
     let releaseIdentify!: () => void;
     native.module.identify = () => new Promise<void>(resolve => { releaseIdentify = resolve; });
     const pendingIdentify = client.identify('user_2');
     native.emit('webClaimRedeemed', { ...sessionClaim, identityGeneration: '2' });
-    expect(received).toHaveLength(2);
+    native.emit('webClaimFailed', { ...failurePayload, identityGeneration: '2' });
+    expect(received).toHaveLength(3);
+    expect(failed).toHaveLength(3);
     releaseIdentify();
     await pendingIdentify;
-    // Still dropped AFTER identify resolves until features.identityGeneration advances (async Android queue)
     native.emit('webClaimRedeemed', { ...sessionClaim, identityGeneration: '2' });
-    expect(received).toHaveLength(2);
+    native.emit('webClaimFailed', { ...failurePayload, identityGeneration: '2' });
+    expect(received).toHaveLength(3);
+    expect(failed).toHaveLength(3);
     // Delivered once generation advances to 3
     native.emit('features', { state: 'ready', identityGeneration: '3', revision: '1', all: {} });
     native.emit('webClaimRedeemed', { ...sessionClaim, identityGeneration: '3' });
-    expect(received).toHaveLength(3);
+    native.emit('webClaimFailed', { ...failurePayload, identityGeneration: '3' });
+    expect(received).toHaveLength(4);
+    expect(failed).toHaveLength(4);
     off();
+    offFailed();
     native.emit('webClaimRedeemed', { ...sessionClaim, identityGeneration: '3' });
-    expect(received).toHaveLength(3);
+    native.emit('webClaimFailed', { ...failurePayload, identityGeneration: '3' });
+    expect(received).toHaveLength(4);
+    expect(failed).toHaveLength(4);
 
     // Same-customer property-only identify does not abort an in-flight openWebSession
     let releaseOpen!: (value: string) => void;
@@ -297,8 +351,8 @@ describe('Web Funnel and Web Surface Session APIs', () => {
 
     // Rejected WebFunnelError from previous customer becomes staleOperation after customer switch
     let rejectClaim!: (error: Error) => void;
-    native.module.redeemWebClaim = () => new Promise<string>((_resolve, reject) => { rejectClaim = reject; });
-    const inflightClaim = client.redeemWebClaim('abcdefghijklmnop');
+    native.module.redeemWebClaimToken = () => new Promise<string>((_resolve, reject) => { rejectClaim = reject; });
+    const inflightClaim = client.redeemWebClaimToken('abcdefghijklmnop');
     await client.identify('user_3');
     const oldErr = new Error('Claim expired') as Error & { code?: string; userInfo?: Record<string, unknown> };
     oldErr.code = 'claim_expired';
@@ -306,7 +360,61 @@ describe('Web Funnel and Web Surface Session APIs', () => {
     rejectClaim(oldErr);
     await expect(inflightClaim).rejects.toMatchObject({ code: 'staleOperation' });
 
-    // Invalid WebSessionRequest payloads are rejected before native invocation
+    // Overlapping resets where BOTH reject preserve confirmedIdentifiedId so the next
+    // account switch still fences stale claim events behind a generation bump
+    native.emit('features', { state: 'ready', identityGeneration: '4', revision: '1', all: {} });
+    let rejectResetA!: (error: Error) => void;
+    let rejectResetB!: (error: Error) => void;
+    let bothResetCalls = 0;
+    native.module.reset = () => new Promise<void>((_resolve, reject) => {
+      bothResetCalls += 1;
+      if (bothResetCalls === 1) rejectResetA = reject;
+      else rejectResetB = reject;
+    });
+    const rA = client.reset();
+    const rB = client.reset();
+    const settled = Promise.allSettled([rA, rB]);
+    rejectResetA(new Error('reset A failed'));
+    rejectResetB(new Error('reset B failed'));
+    const [resA, resB] = await settled;
+    expect(resA.status).toBe('rejected');
+    expect(resB.status).toBe('rejected');
+    const switchFailures: WebFunnelError[] = [];
+    const offSwitchFailed = client.onWebClaimFailed(error => switchFailures.push(error));
+    await client.identify('user_4');
+    // Confirmed user was still 'user_3', so switching to 'user_4' must fence gen 4 until gen 5 arrives
+    native.emit('webClaimFailed', { ...failurePayload, identityGeneration: '4' });
+    expect(switchFailures).toHaveLength(0);
+    native.emit('features', { state: 'ready', identityGeneration: '5', revision: '1', all: {} });
+    native.emit('webClaimFailed', { ...failurePayload, identityGeneration: '5' });
+    expect(switchFailures).toHaveLength(1);
+    offSwitchFailed();
+
+    // Overlapping resets where the first fails and the second succeeds advance floor once
+    let rejectFirstReset!: (error: Error) => void;
+    let resolveSecondReset!: () => void;
+    let resetCalls = 0;
+    native.module.reset = () => new Promise<void>((resolve, reject) => {
+      resetCalls += 1;
+      if (resetCalls === 1) rejectFirstReset = reject;
+      else resolveSecondReset = resolve;
+    });
+    const resetFailures: WebFunnelError[] = [];
+    const offResetFailed = client.onWebClaimFailed(error => resetFailures.push(error));
+    const firstReset = client.reset();
+    const secondReset = client.reset();
+    rejectFirstReset(new Error('reset failed'));
+    await expect(firstReset).rejects.toThrow('reset failed');
+    resolveSecondReset();
+    await secondReset;
+    native.emit('features', { state: 'ready', identityGeneration: '6', revision: '1', all: {} });
+    native.emit('webClaimFailed', { ...failurePayload, identityGeneration: '6' });
+    expect(resetFailures).toHaveLength(1);
+    offResetFailed();
+
+    // Invalid WebSessionRequest and claim payloads are rejected before native invocation
+    await expect(client.redeemWebClaimUrl('   ')).rejects.toMatchObject({ code: 'invalidArgument' });
+    await expect(client.redeemWebClaimToken('   ')).rejects.toMatchObject({ code: 'invalidArgument' });
     await expect(client.prepareWebSession({})).rejects.toMatchObject({ code: 'invalidArgument' });
     await expect(client.prepareWebSession({ targetRoute: 'checkout' })).rejects.toMatchObject({ code: 'invalidArgument' });
     await expect(client.prepareWebSession({
@@ -319,7 +427,7 @@ describe('Web Funnel and Web Surface Session APIs', () => {
   test('maps structured native WebFunnelError userInfo to WebFunnelError instance', async () => {
     const { native, client } = harness();
     await client.configure(config);
-    native.module.redeemWebClaim = async () => {
+    native.module.redeemWebClaimToken = async () => {
       const err = new Error('Claim expired') as Error & { code?: string; userInfo?: Record<string, unknown> };
       err.code = 'claim_expired';
       err.userInfo = {
@@ -334,7 +442,7 @@ describe('Web Funnel and Web Surface Session APIs', () => {
       throw err;
     };
     try {
-      await client.redeemWebClaim('tok_expired');
+      await client.redeemWebClaimToken('tok_expired');
       expect.unreachable('should have thrown WebFunnelError');
     } catch (error) {
       expect(error).toBeInstanceOf(WebFunnelError);
