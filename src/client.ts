@@ -1,5 +1,6 @@
 import type { NativeBinding } from './native-module';
 import { NuxieError, asError } from './errors';
+import type { WebFunnelError } from './errors';
 import type {
   AppAction,
   FeatureAccess,
@@ -37,11 +38,13 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
   let identityEpoch = 0;
   let identityTransitions = 0;
   let knownIdentifiedId: string | null = null;
+  const pendingTransitions: Array<{ targetId: string | null }> = [];
   let minClaimGeneration: bigint | null = null;
   let lastError: NuxieError | null = null;
   const statuses = new Set<() => void>(), snapshots = new Set<() => void>();
   const featureChanges = new Set<(value: FeatureChange) => void>(), actions = new Set<(value: AppAction) => void>();
   const webClaims = new Set<(value: WebClaimRedemptionResult) => void>();
+  const webClaimFailures = new Set<(value: WebFunnelError) => void>();
   const errors = new Set<(value: Error) => void>();
   const commerceRequests = new Set<string>();
   function report(error: unknown) {
@@ -93,6 +96,19 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
       else await module.completeRestore(attachedSession, requestId, wire.json(result));
     } catch (error) { report(error); }
   }
+  function acceptWebClaimEvent(rawPayload: unknown): Record<string, unknown> | null {
+    if (stopping || status.state !== 'configured' || identityTransitions > 0) return null;
+    const payload = wire.object(rawPayload);
+    const currentGen = BigInt(features.identityGeneration);
+    const floor = minClaimGeneration !== null && minClaimGeneration > currentGen ? minClaimGeneration : currentGen;
+    const hasValidGen = typeof payload.identityGeneration === 'string' && /^(0|[1-9]\d*)$/.test(payload.identityGeneration);
+    if (hasValidGen) {
+      if (BigInt(payload.identityGeneration as string) < floor) return null;
+    } else if (minClaimGeneration !== null) {
+      return null;
+    }
+    return payload;
+  }
   function receive(raw: string, expectedSession: string) {
     try {
       const event = wire.parse(raw);
@@ -102,17 +118,13 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
         case 'featureChange': notify(featureChanges, wire.featureChange(event.payload)); break;
         case 'appAction': notify(actions, wire.action(event.payload)); break;
         case 'webClaimRedeemed': {
-          if (stopping || status.state !== 'configured' || identityTransitions > 0) break;
-          const payload = wire.object(event.payload);
-          const currentGen = BigInt(features.identityGeneration);
-          const floor = minClaimGeneration !== null && minClaimGeneration > currentGen ? minClaimGeneration : currentGen;
-          const hasValidGen = typeof payload.identityGeneration === 'string' && /^(0|[1-9]\d*)$/.test(payload.identityGeneration);
-          if (hasValidGen) {
-            if (BigInt(payload.identityGeneration as string) < floor) break;
-          } else if (minClaimGeneration !== null) {
-            break;
-          }
-          notify(webClaims, wire.webClaimRedemption(payload));
+          const payload = acceptWebClaimEvent(event.payload);
+          if (payload) notify(webClaims, wire.webClaimRedemption(payload));
+          break;
+        }
+        case 'webClaimFailed': {
+          const payload = acceptWebClaimEvent(event.payload);
+          if (payload) notify(webClaimFailures, wire.webFunnelError(payload));
           break;
         }
         case 'purchase': case 'restore': void commerce(event.name, wire.object(event.payload), expectedSession).catch(report); break;
@@ -189,42 +201,54 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
     async identify(customerId, options = {}) {
       wire.text(customerId, 'customerId'); const properties = wire.json(options);
       const normalizedId = customerId.trim();
-      if (knownIdentifiedId !== null && knownIdentifiedId === normalizedId) {
+      const effectiveId = pendingTransitions.length > 0 ? pendingTransitions[pendingTransitions.length - 1]!.targetId : knownIdentifiedId;
+      if (pendingTransitions.length === 0 && effectiveId !== null && effectiveId === normalizedId) {
         await invoke(c => c.module.identify(c.session, customerId, properties));
         return;
       }
-      const prevIdentifiedId = knownIdentifiedId;
-      const prevMinGen = minClaimGeneration;
-      const nextFloor = BigInt(features.identityGeneration) + 1n;
-      knownIdentifiedId = normalizedId;
-      minClaimGeneration = prevMinGen !== null && prevMinGen > nextFloor ? prevMinGen : nextFloor;
+      const opEpoch = epoch;
+      const startGen = BigInt(features.identityGeneration);
+      const personChanged = effectiveId !== null && effectiveId !== normalizedId;
+      const entry = { targetId: normalizedId };
+      pendingTransitions.push(entry);
       ++identityEpoch;
       ++identityTransitions;
       try {
         await invoke(c => c.module.identify(c.session, customerId, properties));
-      } catch (error) {
-        if (knownIdentifiedId === normalizedId) knownIdentifiedId = prevIdentifiedId;
-        if (minClaimGeneration === nextFloor) minClaimGeneration = prevMinGen;
-        throw error;
+        if (opEpoch === epoch) {
+          knownIdentifiedId = normalizedId;
+          if (personChanged) {
+            const needed = startGen + 1n;
+            if (BigInt(features.identityGeneration) < needed) {
+              minClaimGeneration = minClaimGeneration !== null && minClaimGeneration > needed ? minClaimGeneration : needed;
+            }
+          }
+        }
       } finally {
+        const index = pendingTransitions.indexOf(entry);
+        if (index !== -1) pendingTransitions.splice(index, 1);
         --identityTransitions;
       }
     },
     async reset() {
-      const prevIdentifiedId = knownIdentifiedId;
-      const prevMinGen = minClaimGeneration;
-      const nextFloor = BigInt(features.identityGeneration) + 1n;
-      knownIdentifiedId = null;
-      minClaimGeneration = prevMinGen !== null && prevMinGen > nextFloor ? prevMinGen : nextFloor;
+      const opEpoch = epoch;
+      const startGen = BigInt(features.identityGeneration);
+      const entry = { targetId: null };
+      pendingTransitions.push(entry);
       ++identityEpoch;
       ++identityTransitions;
       try {
         await invoke(c => c.module.reset(c.session));
-      } catch (error) {
-        if (knownIdentifiedId === null) knownIdentifiedId = prevIdentifiedId;
-        if (minClaimGeneration === nextFloor) minClaimGeneration = prevMinGen;
-        throw error;
+        if (opEpoch === epoch) {
+          knownIdentifiedId = null;
+          const needed = startGen + 1n;
+          if (BigInt(features.identityGeneration) < needed) {
+            minClaimGeneration = minClaimGeneration !== null && minClaimGeneration > needed ? minClaimGeneration : needed;
+          }
+        }
       } finally {
+        const index = pendingTransitions.indexOf(entry);
+        if (index !== -1) pendingTransitions.splice(index, 1);
         --identityTransitions;
       }
     },
@@ -258,9 +282,14 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
         return wire.nullable(parsed.result, wire.webClaimRedemption);
       }, true);
     },
-    async redeemWebClaim(token) {
+    async redeemWebClaimUrl(url, options) {
+      wire.text(url, 'url');
+      const payload = wire.webClaimLinkOptions(options);
+      return invoke(async c => wire.webClaimRedemption(wire.parse(await c.module.redeemWebClaimUrl(c.session, url, payload))), true);
+    },
+    async redeemWebClaimToken(token) {
       wire.text(token, 'token');
-      return invoke(async c => wire.webClaimRedemption(wire.parse(await c.module.redeemWebClaim(c.session, token))), true);
+      return invoke(async c => wire.webClaimRedemption(wire.parse(await c.module.redeemWebClaimToken(c.session, token))), true);
     },
     async prepareWebSession(request) {
       const payload = wire.webSessionRequest(request);
@@ -311,6 +340,7 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
     onFeatureChange: listener => subscribe(featureChanges, listener),
     onAppAction: listener => subscribe(actions, listener),
     onWebClaimRedeemed: listener => subscribe(webClaims, listener),
+    onWebClaimFailed: listener => subscribe(webClaimFailures, listener),
     onError: listener => subscribe(errors, listener),
     async diagnose(): Promise<NuxieDiagnostics> {
       const currentStatus = status;
@@ -376,7 +406,7 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
           if (setup) { try { await setup; } catch { /* Failed setup has no active attachment. */ } }
           if (binding && session) await binding.module.shutdown(session);
           ++epoch; ++identityEpoch;
-          knownIdentifiedId = null; minClaimGeneration = null; lastError = null;
+          knownIdentifiedId = null; pendingTransitions.length = 0; minClaimGeneration = null; lastError = null;
           detach?.(); detach = undefined; session = undefined; controller = undefined; configurationKey = undefined;
           commerceRequests.clear(); features = EMPTY; notify(snapshots, undefined); setStatus(UNCONFIGURED);
         } catch (error) { throw asError(error); }

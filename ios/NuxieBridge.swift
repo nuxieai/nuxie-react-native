@@ -272,7 +272,20 @@ public final class NuxieBridge: NSObject {
         case "handleIntent":
           _ = try object(arguments["options"])
           resolve(try encode(["result": NSNull()]))
-        case "redeemWebClaim":
+        case "redeemWebClaimUrl":
+          let rawUrl = try required(arguments, "url")
+          let options = try object(arguments["options"])
+          let param = try optionalString(options["claimQueryParameter"])
+          guard let url = URL(string: rawUrl) else {
+            throw WebFunnelError(
+              code: "invalid_url",
+              message: "URL does not carry a valid web claim token.",
+              isRetryable: false
+            )
+          }
+          let result = try await sdk.redeemWebClaim(url: url, claimQueryParameter: param)
+          resolve(try encode(webClaimRedemptionDictionary(result)))
+        case "redeemWebClaimToken":
           let token = try required(arguments, "token")
           let result = try await sdk.redeemWebClaim(token: token)
           resolve(try encode(webClaimRedemptionDictionary(result)))

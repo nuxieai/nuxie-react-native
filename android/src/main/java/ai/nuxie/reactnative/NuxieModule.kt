@@ -33,6 +33,8 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
   private var standaloneEmitterToken: String? = null
   private var snapshotJob: Job? = null
   private var handledIntentKey: String? = null
+  private var identityTransitionEpoch: Long = 0L
+  private var queuedIdentifiedId: String? = null
   @Volatile private var hostResumed: Boolean = false
   @Volatile private var latestIntent: Pair<WeakReference<Activity>, Intent>? = null
   private val activityEventListener = object : BaseActivityEventListener() {
@@ -96,7 +98,7 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
     standaloneEmitterToken = null
     scope.launch {
       snapshotJob?.cancel(); purchases.cancelPending("runtime_invalidated")
-      cachedWebSessions.clear(); handledIntentKey = null
+      cachedWebSessions.clear(); handledIntentKey = null; identityTransitionEpoch += 1L; queuedIdentifiedId = null
       session = null
       if (owner.get() === this@NuxieModule) { owner.clear(); if (Nuxie.listener === listener) Nuxie.listener = null }
       scope.cancel()
@@ -147,7 +149,7 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
     if (configurationKey != null && configurationKey != key) throw BridgeFailure("alreadyConfigured", "Shutdown before changing configuration")
     if (Nuxie.isSetup && configurationKey == null) throw BridgeFailure("alreadyConfigured", "Nuxie was configured outside React Native")
     owner = WeakReference(this); session = attached
-    purchases.cancelPending("session_replaced"); snapshotJob?.cancel(); cachedWebSessions.clear(); handledIntentKey = null
+    purchases.cancelPending("session_replaced"); snapshotJob?.cancel(); cachedWebSessions.clear(); handledIntentKey = null; identityTransitionEpoch += 1L; queuedIdentifiedId = null
     try {
       val config = NuxieConfiguration(apiKey = apiKey).apply {
         environment = if (input.optString("environment") == "development") NuxieEnvironment.DEVELOPMENT else NuxieEnvironment.PRODUCTION
@@ -175,6 +177,7 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
       Nuxie.listener = listener
       if (Nuxie.isSetup) Nuxie.setPurchaseDelegate(config.purchaseDelegate)
       else Nuxie.setup(context.currentActivity ?: context, config)
+      queuedIdentifiedId = if (Nuxie.isIdentified) Nuxie.distinctId.trim().takeIf { it.isNotEmpty() } else null
       configurationKey = key
       snapshotJob = scope.launch { Nuxie.features.snapshot.collect { send("features", it.toWire()) } }
       JSONObject(mapOf("session" to attached, "contract" to BRIDGE_CONTRACT, "nativeVersion" to Nuxie.version,
@@ -186,20 +189,38 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
     }
   }
   override fun shutdown(session: String, promise: Promise) = run(promise, session) {
-    snapshotJob?.cancel(); purchases.cancelPending("shutdown"); cachedWebSessions.clear(); handledIntentKey = null
+    snapshotJob?.cancel(); purchases.cancelPending("shutdown"); cachedWebSessions.clear(); handledIntentKey = null; identityTransitionEpoch += 1L; queuedIdentifiedId = null
     Nuxie.shutdownAndAwait()
     if (Nuxie.listener === listener) Nuxie.listener = null
     this.session = null; owner.clear(); configurationKey = null; null
   }
   override fun identify(session: String, customerId: String, properties: String, promise: Promise) = run(promise, session) {
     val normalizedId = customerId.trim()
-    if (!Nuxie.isIdentified || Nuxie.distinctId != normalizedId) {
-      cachedWebSessions.clear()
-    }
+    if (normalizedId.isEmpty()) throw BridgeFailure("invalidArgument", "customerId must not be blank")
     val options = JSONObject(properties)
+    if (queuedIdentifiedId != normalizedId) {
+      queuedIdentifiedId = normalizedId
+      cachedWebSessions.clear()
+      identityTransitionEpoch += 1L
+    }
     Nuxie.identify(customerId, options.optJSONObject("properties")?.toMap(), options.optJSONObject("propertiesSetOnce")?.toMap()); null
   }
-  override fun reset(session: String, promise: Promise) = run(promise, session) { cachedWebSessions.clear(); Nuxie.reset(); null }
+  override fun reset(session: String, promise: Promise) = run(promise, session) {
+    val prevQueuedId = queuedIdentifiedId
+    val resetEpoch = identityTransitionEpoch + 1L
+    queuedIdentifiedId = null
+    cachedWebSessions.clear()
+    identityTransitionEpoch = resetEpoch
+    try {
+      Nuxie.reset()
+    } catch (error: Throwable) {
+      if (identityTransitionEpoch == resetEpoch) {
+        queuedIdentifiedId = prevQueuedId
+      }
+      throw error
+    }
+    null
+  }
   override fun getIdentity(session: String, promise: Promise) = run(promise, session) {
     JSONObject(mapOf("distinctId" to Nuxie.distinctId, "anonymousId" to Nuxie.anonymousId, "isIdentified" to Nuxie.isIdentified)).toString()
   }
@@ -212,7 +233,13 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
   }
   override fun handleDeepLink(session: String, url: String, options: String, promise: Promise) = run(promise, session) {
     val param = JSONObject(options).nullableString("claimQueryParameter")
-    val result = Nuxie.handleDeepLink(url, param)
+    val startEpoch = identityTransitionEpoch
+    val result = try {
+      Nuxie.handleDeepLink(url, param)
+    } catch (error: WebFunnelException) {
+      emitWebClaimFailureIfCurrent(session, startEpoch, error)
+      throw error
+    }
     JSONObject(mapOf("result" to result?.toWire())).toString()
   }
   override fun handleIntent(session: String, options: String, promise: Promise) = run(promise, session) {
@@ -224,14 +251,42 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
       return@run JSONObject(mapOf("result" to null)).toString()
     }
     val param = JSONObject(options).nullableString("claimQueryParameter")
-    val result = Nuxie.handleIntent(intent, param)
+    val startEpoch = identityTransitionEpoch
+    val result = try {
+      Nuxie.handleIntent(intent, param)
+    } catch (error: WebFunnelException) {
+      emitWebClaimFailureIfCurrent(session, startEpoch, error)
+      throw error
+    }
     if (result != null && intentKey != null) {
       handledIntentKey = intentKey
     }
     JSONObject(mapOf("result" to result?.toWire())).toString()
   }
-  override fun redeemWebClaim(session: String, token: String, promise: Promise) = run(promise, session) {
-    JSONObject(Nuxie.redeemWebClaim(token).toWire()).toString()
+  override fun redeemWebClaimUrl(session: String, url: String, options: String, promise: Promise) = run(promise, session) {
+    val param = JSONObject(options).nullableString("claimQueryParameter")
+    val startEpoch = identityTransitionEpoch
+    val result = try {
+      Nuxie.handleDeepLink(url, param)
+    } catch (error: WebFunnelException) {
+      emitWebClaimFailureIfCurrent(session, startEpoch, error)
+      throw error
+    } ?: throw WebFunnelException(
+      code = "invalid_url",
+      message = "URL does not carry a valid web claim token.",
+      isRetryable = false,
+    )
+    JSONObject(result.toWire()).toString()
+  }
+  override fun redeemWebClaimToken(session: String, token: String, promise: Promise) = run(promise, session) {
+    val startEpoch = identityTransitionEpoch
+    val result = try {
+      Nuxie.redeemWebClaim(token)
+    } catch (error: WebFunnelException) {
+      emitWebClaimFailureIfCurrent(session, startEpoch, error)
+      throw error
+    }
+    JSONObject(result.toWire()).toString()
   }
   override fun prepareWebSession(session: String, request: String, promise: Promise) = run(promise, session) {
     val prepared = Nuxie.prepareWebSession(parseWebSessionRequest(JSONObject(request)))
@@ -256,6 +311,11 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
   override fun reconcilePendingWebSession(session: String, promise: Promise) = run(promise, session) {
     Nuxie.reconcilePendingWebSession()
     null
+  }
+  private fun emitWebClaimFailureIfCurrent(attached: String, startEpoch: Long, error: WebFunnelException) {
+    if (session == attached && owner.get() === this && identityTransitionEpoch == startEpoch) {
+      send("webClaimFailed", error.toWire() + ("identityGeneration" to Nuxie.features.snapshot.value.identityGeneration.toString()))
+    }
   }
   private fun requireLiveActivity(): Activity {
     val activity = context.currentActivity
@@ -450,6 +510,14 @@ private fun WebClaimRedemptionResult.toWire(): Map<String, Any?> = mapOf(
   "persistedState" to persistedState?.let(::toJsonCompatible),
   "sessionId" to sessionId,
   "cancelled" to cancelled,
+)
+private fun WebFunnelException.toWire(): Map<String, Any?> = mapOf(
+  "code" to code,
+  "message" to message,
+  "statusCode" to statusCode,
+  "manageUrl" to manageUrl,
+  "retryAfterMs" to retryAfterMillis,
+  "isRetryable" to isRetryable,
 )
 private fun WebSession.toWire(): Map<String, Any?> = mapOf(
   "sessionId" to sessionId,
