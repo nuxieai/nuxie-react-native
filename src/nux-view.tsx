@@ -2,6 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle } from 'react';
 import type {
   NuxColorSchemeMode,
   NuxExternHandlerMap,
+  NuxIntrinsicSize,
   NuxOutcome,
   NuxPresentationMode,
   NuxSource,
@@ -23,6 +24,7 @@ export interface NuxViewProps {
   readonly sendHandlers?: NuxExternHandlerMap;
   readonly sourceHandlers?: NuxExternHandlerMap;
   readonly onOutcome?: (outcome: NuxOutcome) => void;
+  readonly onIntrinsicSizeChange?: (size: NuxIntrinsicSize) => void;
   readonly style?: unknown;
   readonly testID?: string;
 }

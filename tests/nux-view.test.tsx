@@ -204,4 +204,36 @@ describe('NuxView inline lifecycle', () => {
     expect(tree.root.findAllByType('NuxViewNative' as never)).toHaveLength(0);
     await act(async () => tree.unmount());
   });
+
+  test('forwards onIntrinsicSizeChange callback through inline session registration and updates', async () => {
+    let registeredCallback: ((size: { width: number; height: number }) => void) | undefined;
+    spies.push(
+      spyOn(Nux, '_registerInlineSession').mockImplementation(async (_source, config) => {
+        registeredCallback = config.onIntrinsicSizeChange;
+        return { sessionId: 'sess-size', startPayloadJson: JSON.stringify({ sessionId: 'sess-size' }) };
+      }),
+      spyOn(Nux, '_updateInlineCallbacks').mockImplementation((_sid, config) => {
+        registeredCallback = config.onIntrinsicSizeChange;
+      }),
+      spyOn(Nux, '_disposeInlineSession').mockImplementation(async () => {}),
+    );
+
+    const observed: Array<{ width: number; height: number }> = [];
+    let tree!: ReactTestRenderer;
+    await act(async () => {
+      tree = create(
+        <NuxView
+          source={NuxSource.appBundle('card.nux')}
+          onIntrinsicSizeChange={size => observed.push(size)}
+        />,
+      );
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    });
+
+    registeredCallback?.({ width: 390, height: 420 });
+    expect(observed).toEqual([{ width: 390, height: 420 }]);
+    await act(async () => tree.unmount());
+  });
 });

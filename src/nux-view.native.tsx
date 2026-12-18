@@ -9,6 +9,7 @@ import {
   type NuxColorSchemeMode,
   type NuxConfiguration,
   type NuxExternHandlerMap,
+  type NuxIntrinsicSize,
   type NuxOutcome,
   type NuxPresentationMode,
   type NuxSource,
@@ -30,6 +31,7 @@ export interface NuxViewProps {
   readonly sendHandlers?: NuxExternHandlerMap;
   readonly sourceHandlers?: NuxExternHandlerMap;
   readonly onOutcome?: (outcome: NuxOutcome) => void;
+  readonly onIntrinsicSizeChange?: (size: NuxIntrinsicSize) => void;
   readonly style?: StyleProp<ViewStyle>;
   readonly testID?: string;
 }
@@ -84,6 +86,7 @@ export const NuxView = forwardRef<NuxViewRef, NuxViewProps>(function NuxView(pro
     sendHandlers,
     sourceHandlers,
     onOutcome,
+    onIntrinsicSizeChange,
     style,
     testID,
   } = props;
@@ -110,7 +113,7 @@ export const NuxView = forwardRef<NuxViewRef, NuxViewProps>(function NuxView(pro
 
   const resourcesState = useMemo(() => safeResourcesKey(resources), [resources]);
 
-  const latestConfigRef = useRef<NuxConfiguration>({
+  const latestConfigRef = useRef<NuxConfiguration & { readonly onIntrinsicSizeChange?: (size: NuxIntrinsicSize) => void }>({
     resources,
     startEvent,
     startArguments,
@@ -122,6 +125,7 @@ export const NuxView = forwardRef<NuxViewRef, NuxViewProps>(function NuxView(pro
     sendHandlers,
     sourceHandlers,
     onOutcome,
+    onIntrinsicSizeChange,
   });
   latestConfigRef.current = {
     resources,
@@ -135,6 +139,7 @@ export const NuxView = forwardRef<NuxViewRef, NuxViewProps>(function NuxView(pro
     sendHandlers,
     sourceHandlers,
     onOutcome,
+    onIntrinsicSizeChange,
   };
 
   const [session, setSession] = useState<MountedSession | null>(null);
@@ -319,7 +324,7 @@ export const NuxView = forwardRef<NuxViewRef, NuxViewProps>(function NuxView(pro
   useEffect(() => {
     if (!sessionId) return;
     Nux._updateInlineCallbacks(sessionId, latestConfigRef.current);
-  }, [sessionId, sendHandlers, sourceHandlers, useDefaultAppAdapter, store, onOutcome]);
+  }, [sessionId, sendHandlers, sourceHandlers, useDefaultAppAdapter, store, onOutcome, onIntrinsicSizeChange]);
 
   const appliedResourcesRef = useRef<{ sessionId: string | null; key: string }>({
     sessionId: null,

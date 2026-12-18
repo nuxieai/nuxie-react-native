@@ -11,16 +11,34 @@ android {
   kotlinOptions { jvmTarget = '17' }
 }
 react { jsRootDir = file('../src'); libraryName = 'NuxieSpec'; codegenJavaPackageName = 'ai.nuxie.reactnative' }
-// AAR and POM are built from the exact pin; npm consumers need no private Maven registry.
+
+// Prefer the prepared exact-pin AAR/POM under android/maven when staged (CI,
+// local source dev, prepared npm tarballs), and seamlessly fall back to Maven
+// Central when no vendored android/maven directory exists or when
+// NUXIE_ANDROID_USE_MAVEN_CENTRAL=1 is set.
+def useMavenCentral = System.getenv('NUXIE_ANDROID_USE_MAVEN_CENTRAL') == '1'
 def artifactVersion = "0.2.0-${pins.android.revision}"
+def vendoredDir = file('maven')
 def artifactBase = file("maven/ai/nuxie/nuxie-android/${artifactVersion}/nuxie-android-${artifactVersion}")
-if (!file("${artifactBase}.pom").exists()) throw new GradleException('Nuxie native artifact missing; maintainers must run scripts/prepare-native.py before packing')
-def nativePom = new groovy.xml.XmlSlurper().parse(file("${artifactBase}.pom"))
+def hasVendoredArtifact = !useMavenCentral && file("${artifactBase}.pom").exists() && file("${artifactBase}.aar").exists()
+if (!useMavenCentral && vendoredDir.isDirectory() && !hasVendoredArtifact) {
+  throw new GradleException("Staged android/maven is missing pinned nuxie-android-${artifactVersion}; run scripts/prepare-native.py or set NUXIE_ANDROID_USE_MAVEN_CENTRAL=1")
+}
+def mavenCentralVersion = pins.android.version
+if (!hasVendoredArtifact && !mavenCentralVersion) {
+  throw new GradleException('Nuxie native artifact missing and NATIVE-PINS.json has no android.version; run scripts/prepare-native.py before packing')
+}
+def nativePom = hasVendoredArtifact ? new groovy.xml.XmlSlurper().parse(file("${artifactBase}.pom")) : null
+
 dependencies {
   implementation 'com.facebook.react:react-android'
-  implementation files("${artifactBase}.aar")
-  nativePom.dependencies.dependency.each { dependency ->
-    implementation "${dependency.groupId}:${dependency.artifactId}:${dependency.version}"
+  if (hasVendoredArtifact) {
+    implementation files("${artifactBase}.aar")
+    nativePom.dependencies.dependency.each { dependency ->
+      implementation "${dependency.groupId}:${dependency.artifactId}:${dependency.version}"
+    }
+  } else {
+    implementation "ai.nuxie:nuxie-android:${mavenCentralVersion}"
   }
   implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0'
 }

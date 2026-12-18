@@ -9,12 +9,15 @@ import type {
   ScalarValue,
   SpendResult,
   StoreProduct,
-  WebBreakoutRequest,
-  WebBreakoutSession,
   WebClaimContext,
   WebClaimFeatureAccess,
   WebClaimLinkOptions,
   WebClaimRedemptionResult,
+  WebReturnMode,
+  WebSession,
+  WebSessionLifecycleStatus,
+  WebSessionRequest,
+  WebSessionStatus,
 } from './types';
 
 export function invalid(message: string): never { throw new NuxieError('invalidPayload', message); }
@@ -153,6 +156,18 @@ function webClaimContext(value: unknown): WebClaimContext {
     values: scalarRecord(v.values ?? {}),
   });
 }
+function returnMode(value: unknown): WebReturnMode {
+  const mode = string(value);
+  if (mode === 'push' || mode === 'replace' || mode === 'go') return mode;
+  return invalid('Unknown web return mode');
+}
+function sessionLifecycleStatus(value: unknown): WebSessionLifecycleStatus {
+  const state = string(value);
+  if (state === 'prepared' || state === 'opened' || state === 'completed' || state === 'cancelled' || state === 'expired') {
+    return state;
+  }
+  return invalid('Unknown web session lifecycle status');
+}
 export function webClaimRedemption(value: unknown): WebClaimRedemptionResult {
   const v = object(value);
   const kind = string(v.kind);
@@ -161,21 +176,45 @@ export function webClaimRedemption(value: unknown): WebClaimRedemptionResult {
     status: string(v.status),
     outcome: string(v.outcome),
     kind,
-    isBreakoutReturn: typeof v.isBreakoutReturn === 'boolean' ? v.isBreakoutReturn : kind === 'breakout_return',
+    isWebSessionReturn: typeof v.isWebSessionReturn === 'boolean' ? v.isWebSessionReturn : kind === 'web_session_return',
     personId: nullable(v.personId, string),
     verifiedEmail: nullable(v.verifiedEmail, string),
     stripeCustomerId: nullable(v.stripeCustomerId, string),
     entitlements: boolRecord(v.entitlements ?? {}),
     features: frozen(Object.fromEntries(Object.entries(featuresObj).map(([key, item]) => [key, webClaimFeatureAccess(item)]))),
+    customerProperties: properties(v.customerProperties ?? {}),
     webContext: nullable(v.webContext, webClaimContext),
-    breakoutId: nullable(v.breakoutId, string),
+    authoredExperienceId: nullable(v.authoredExperienceId, string),
+    returnRoute: nullable(v.returnRoute, string),
+    returnParams: nullable(v.returnParams, stringRecord),
+    returnMode: nullable(v.returnMode, returnMode),
+    persistedState: nullable(v.persistedState, properties),
+    sessionId: nullable(v.sessionId, string),
+    cancelled: typeof v.cancelled === 'boolean' ? v.cancelled : false,
   });
 }
-export function webBreakoutSession(value: unknown): WebBreakoutSession {
+export function webSession(value: unknown): WebSession {
   const v = object(value);
   return frozen({
-    breakoutId: string(v.breakoutId),
-    entryUrl: string(v.entryUrl),
+    sessionId: string(v.sessionId),
+    sessionUrl: string(v.sessionUrl),
+    expiresAtMs: number(v.expiresAtMs),
+    precreatedStripeSessionId: nullable(v.precreatedStripeSessionId, string),
+  });
+}
+export function webSessionStatus(value: unknown): WebSessionStatus {
+  const v = object(value);
+  return frozen({
+    sessionId: string(v.sessionId),
+    status: sessionLifecycleStatus(v.status),
+    authoredExperienceId: nullable(v.authoredExperienceId, string),
+    targetRoute: nullable(v.targetRoute, string),
+    returnRoute: nullable(v.returnRoute, string),
+    returnParams: nullable(v.returnParams, stringRecord),
+    returnMode: nullable(v.returnMode, returnMode),
+    persistedState: nullable(v.persistedState, properties),
+    claimToken: nullable(v.claimToken, string),
+    completedAtMs: nullable(v.completedAtMs, number),
     expiresAtMs: number(v.expiresAtMs),
   });
 }
@@ -183,42 +222,90 @@ export function webClaimLinkOptions(options?: WebClaimLinkOptions): string {
   if (!options || options.claimQueryParameter === undefined) return '{}';
   return json({ claimQueryParameter: text(options.claimQueryParameter, 'claimQueryParameter') });
 }
-export function webBreakoutRequest(request: WebBreakoutRequest): string {
-  if (!request || typeof request !== 'object') throw new NuxieError('invalidArgument', 'Breakout request must be an object');
-  const payload: Record<string, unknown> = {
-    experienceId: text(request.experienceId, 'experienceId'),
-    productId: text(request.productId, 'productId'),
-  };
-  if (request.variantId !== undefined) payload.variantId = text(request.variantId, 'variantId');
+export function webSessionRequest(request: WebSessionRequest): string {
+  if (!request || typeof request !== 'object' || Array.isArray(request)) {
+    throw new NuxieError('invalidArgument', 'Web session request must be an object');
+  }
+  const payload: Record<string, unknown> = {};
+  if (request.authoredExperienceId !== undefined) {
+    payload.authoredExperienceId = text(request.authoredExperienceId, 'authoredExperienceId');
+  }
+  if (request.experienceId !== undefined) {
+    payload.experienceId = text(request.experienceId, 'experienceId');
+  }
+  if (request.experienceVersionId !== undefined) {
+    payload.experienceVersionId = text(request.experienceVersionId, 'experienceVersionId');
+  }
+  if (request.targetRoute !== undefined) {
+    payload.targetRoute = text(request.targetRoute, 'targetRoute');
+  }
+  if (request.productId !== undefined) {
+    payload.productId = text(request.productId, 'productId');
+  }
+  if (payload.targetRoute === undefined && payload.productId === undefined) {
+    throw new NuxieError('invalidArgument', 'Either targetRoute or productId is required');
+  }
+  if (payload.targetRoute !== undefined && payload.authoredExperienceId === undefined && payload.experienceId === undefined) {
+    throw new NuxieError('invalidArgument', 'authoredExperienceId or experienceId is required when targetRoute is specified');
+  }
+  if (request.targetParams !== undefined) {
+    if (
+      !request.targetParams ||
+      typeof request.targetParams !== 'object' ||
+      Array.isArray(request.targetParams) ||
+      (Object.getPrototypeOf(request.targetParams) !== Object.prototype &&
+        Object.getPrototypeOf(request.targetParams) !== null)
+    ) {
+      throw new NuxieError('invalidArgument', 'targetParams must be a plain string map');
+    }
+    const targetParams: Record<string, string> = {};
+    for (const [key, item] of Object.entries(request.targetParams)) {
+      if (!key || typeof item !== 'string') {
+        throw new NuxieError('invalidArgument', `targetParams.${key} must be a string`);
+      }
+      targetParams[key] = item;
+    }
+    payload.targetParams = targetParams;
+  }
+  if (request.targetQuery !== undefined) {
+    if (typeof request.targetQuery !== 'string') {
+      throw new NuxieError('invalidArgument', 'targetQuery must be a string');
+    }
+    payload.targetQuery = request.targetQuery;
+  }
+  if (request.persistedState !== undefined) {
+    if (
+      !request.persistedState ||
+      typeof request.persistedState !== 'object' ||
+      Array.isArray(request.persistedState) ||
+      (Object.getPrototypeOf(request.persistedState) !== Object.prototype &&
+        Object.getPrototypeOf(request.persistedState) !== null)
+    ) {
+      throw new NuxieError('invalidArgument', 'persistedState must be a plain JSON object');
+    }
+    json(request.persistedState);
+    payload.persistedState = request.persistedState;
+  }
   if (request.locale !== undefined) payload.locale = text(request.locale, 'locale');
   if (request.customerEmail !== undefined) payload.customerEmail = text(request.customerEmail, 'customerEmail');
-  if (request.screenState !== undefined) {
-    if (
-      !request.screenState ||
-      typeof request.screenState !== 'object' ||
-      Array.isArray(request.screenState) ||
-      (Object.getPrototypeOf(request.screenState) !== Object.prototype &&
-        Object.getPrototypeOf(request.screenState) !== null)
-    ) {
-      throw new NuxieError('invalidArgument', 'screenState must be a plain scalar map');
-    }
-    const screenState: Record<string, ScalarValue> = {};
-    for (const [key, item] of Object.entries(request.screenState)) {
-      if (typeof item !== 'string' && typeof item !== 'boolean' && !(typeof item === 'number' && Number.isFinite(item))) {
-        throw new NuxieError('invalidArgument', `screenState.${key} must be a string, finite number, or boolean`);
-      }
-      screenState[key] = item;
-    }
-    payload.screenState = screenState;
-  }
   return json(payload);
 }
-export function webBreakoutSessionPayload(session: WebBreakoutSession): string {
-  if (!session || typeof session !== 'object') throw new NuxieError('invalidArgument', 'Breakout session must be an object');
-  const breakoutId = text(session.breakoutId, 'breakoutId');
-  const entryUrl = text(session.entryUrl, 'entryUrl');
+export function webSessionPayload(session: WebSession): string {
+  if (!session || typeof session !== 'object' || Array.isArray(session)) {
+    throw new NuxieError('invalidArgument', 'Web session must be an object');
+  }
+  const sessionId = text(session.sessionId, 'sessionId');
+  const sessionUrl = text(session.sessionUrl, 'sessionUrl');
   if (typeof session.expiresAtMs !== 'number' || !Number.isFinite(session.expiresAtMs) || session.expiresAtMs < 0) {
     throw new NuxieError('invalidArgument', 'expiresAtMs must be a non-negative finite number');
   }
-  return json({ breakoutId, entryUrl, expiresAtMs: Math.round(session.expiresAtMs) });
+  const payload: Record<string, unknown> = {
+    sessionId,
+    sessionUrl,
+    expiresAtMs: Math.round(session.expiresAtMs),
+  };
+  if (session.precreatedStripeSessionId !== undefined && session.precreatedStripeSessionId !== null) {
+    payload.precreatedStripeSessionId = text(session.precreatedStripeSessionId, 'precreatedStripeSessionId');
+  }
+  return json(payload);
 }

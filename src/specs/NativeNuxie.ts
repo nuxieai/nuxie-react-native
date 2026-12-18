@@ -15,9 +15,11 @@ export interface Spec extends TurboModule {
   handleDeepLink(session: string, url: string, options: string): Promise<string>;
   handleIntent(session: string, options: string): Promise<string>;
   redeemWebClaim(session: string, token: string): Promise<string>;
-  prepareWebBreakout(session: string, request: string): Promise<string>;
-  openWebBreakout(session: string, breakoutSession: string): Promise<void>;
-  startWebBreakout(session: string, request: string): Promise<string>;
+  prepareWebSession(session: string, request: string): Promise<string>;
+  openPreparedWebSession(session: string, webSession: string): Promise<void>;
+  openWebSession(session: string, request: string): Promise<string>;
+  getWebSessionStatus(session: string, sessionId: string): Promise<string>;
+  reconcilePendingWebSession(session: string): Promise<void>;
   hasFeature(session: string, featureId: string, options: string): Promise<string>;
   spendFeature(session: string, featureId: string, options: string): Promise<string>;
   refreshFeatures(session: string): Promise<string>;

@@ -6,7 +6,7 @@ Import the client, hooks, and public types from `@nuxie/react-native`. [Type def
 
 | Method | Result / behavior |
 | --- | --- |
-| `configure(configuration)` | `Promise<void>`; identical concurrent setup shares work. Supports `experiencesEnabled`, `redactSensitiveData`, `testStoreEnabled`, `webCheckoutRouting`, and `billing`. |
+| `configure(configuration)` | `Promise<void>`; identical concurrent setup shares work. Supports `experiencesEnabled`, `redactSensitiveData`, `testStoreEnabled`, and `billing`. |
 | `getStatus()` / `subscribeStatus(listener)` | Cached immutable lifecycle state / unsubscribe function. |
 | `getFeatures()` / `subscribeFeatures(listener)` | Coherent global snapshot / unsubscribe function. |
 | `identify(customerId, { properties?, propertiesSetOnce? })` | Changes identity through native. |
@@ -23,10 +23,12 @@ Import the client, hooks, and public types from `@nuxie/react-native`. [Type def
 | `handleDeepLink(url, options?)` | `Promise<WebClaimRedemptionResult \| null>`; redeems a claim URL if present and refreshes entitlements. |
 | `handleIntent(options?)` | `Promise<WebClaimRedemptionResult \| null>`; Android helper that inspects and redeems the current launch/resume Activity `Intent` (`null` on iOS). |
 | `redeemWebClaim(token)` | `Promise<WebClaimRedemptionResult>`; redeems a raw claim token directly. |
-| `prepareWebBreakout(request)` | `Promise<WebBreakoutSession>`; pre-stages an App2Web Breakout checkout session. |
-| `openWebBreakout(session)` | `Promise<void>`; opens a prepared Breakout session in the external browser and arms foreground reconciliation. |
-| `startWebBreakout(request)` | `Promise<WebBreakoutSession>`; prepares and immediately opens an App2Web Breakout checkout session. |
+| `prepareWebSession(request)` | `Promise<WebSession>`; pre-stages an App-to-Web surface session. |
+| `openWebSession(session \| request)` | `Promise<void>` or `Promise<WebSession>`; opens a prepared or fresh Web Surface Session in the external browser and arms foreground reconciliation. |
+| `getWebSessionStatus(sessionId)` | `Promise<WebSessionStatus>`; queries the server lifecycle status of a Web Surface Session. |
+| `reconcilePendingWebSession()` | `Promise<void>`; polls and reconciles any pending Web Surface Session upon return. |
 | `onFeatureChange(listener)` / `onAppAction(listener)` / `onWebClaimRedeemed(listener)` / `onError(listener)` | Live subscriptions returning unsubscribe functions. |
+| `diagnose()` | `Promise<NuxieDiagnostics>`; returns a frozen snapshot of SDK/native versions, configuration status, identity, feature count, last error, and setup hints without throwing. |
 | `shutdown()` | Explicit native teardown and JS state cleanup. |
 
 ## React
@@ -37,11 +39,13 @@ Import the client, hooks, and public types from `@nuxie/react-native`. [Type def
 - `useFeatures()`: global immutable snapshot.
 - `useFeature(id)`: stable `{ state, access }` selection; never fetches or spends.
 - `useNuxieFeatureChange(handler)` / `useNuxieAppAction(handler)` / `useNuxieWebClaim(handler)`: live subscription with the latest callback and automatic unsubscribe.
+- `<NuxView>`: inline zero-cloud Nux view supporting `onOutcome`, `onIntrinsicSizeChange`, reactive `resources` / `colorScheme`, and imperative `NuxViewRef` commands.
+- `createRevenueCatPurchaseController(purchases, options?)` / `createSuperwallPurchaseController(delegate)`: zero-dependency external `PurchaseController` adapters.
 
 ## State and errors
 
 `FeatureSnapshot` combines `state`, `all`, `identityGeneration`, and `revision`. Native counters are decimal strings to avoid losing precision above JavaScript's safe-integer limit.
 
-`NuxieError` extends `Error` with a stable `code`. `WebFunnelError` extends `NuxieError` with optional `statusCode`, `manageUrl`, `retryAfterMs`, and `isRetryable` fields for structured Web2App/Breakout failures. Native errors retain their cause. Invalid arguments reject before native invocation. Results arriving after session/customer transitions reject as stale rather than being applied to the new customer.
+`NuxieError` extends `Error` with a stable `code`. `WebFunnelError` extends `NuxieError` with optional `statusCode`, `manageUrl`, `retryAfterMs`, and `isRetryable` fields for structured Web2App and Web Surface Session failures. Native errors retain their cause. Invalid arguments reject before native invocation. Results arriving after session/customer transitions reject as stale rather than being applied to the new customer.
 
 Native bridge DTOs, purchase request IDs, completion functions, module injection, and constructor factories are private implementation details.

@@ -565,4 +565,23 @@ describe('standalone Nux zero-cloud runtime', () => {
     expect(productReplies.get('prod-invalid')?.found).toBe(false);
     expect(productReplies.get('prod-invalid')?.errorCode).toBe('other');
   });
+
+  test('routes nuxIntrinsicSize events to inline session callbacks and ignores non-positive sizes', async () => {
+    const native = fixture();
+    const nux = createStandaloneNux(async () => ({ module: native.module, platform: 'ios' }));
+    const sizes: Array<{ width: number; height: number }> = [];
+
+    const reg = await nux._registerInlineSession(NuxSource.appBundle('card.nux'), {
+      onIntrinsicSizeChange: size => sizes.push(size),
+    });
+
+    native.emitStandalone('nuxIntrinsicSize', { sessionId: reg.sessionId, width: 0, height: 0 });
+    native.emitStandalone('nuxIntrinsicSize', { sessionId: reg.sessionId, width: 320, height: 184.5 });
+    native.emitStandalone('nuxIntrinsicSize', { sessionId: 'other-session', width: 500, height: 500 });
+    native.emitStandalone('nuxOutcome', { sessionId: reg.sessionId, kind: 'exited' });
+    // Post-outcome intrinsic sizes are ignored.
+    native.emitStandalone('nuxIntrinsicSize', { sessionId: reg.sessionId, width: 400, height: 300 });
+
+    expect(sizes).toEqual([{ width: 320, height: 184.5 }]);
+  });
 });

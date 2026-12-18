@@ -3,7 +3,8 @@ export type JsonValue = string | number | boolean | null | readonly JsonValue[] 
 export type JsonObject = { readonly [key: string]: JsonValue };
 export type ScalarValue = string | number | boolean;
 export type Unsubscribe = () => void;
-export type WebCheckoutRouting = 'experience_controlled' | 'prefer_web_breakout';
+export type WebReturnMode = 'push' | 'replace' | 'go';
+export type WebSessionLifecycleStatus = 'prepared' | 'opened' | 'completed' | 'cancelled' | 'expired';
 export type FeatureState = 'unknown' | 'reconciling' | 'ready';
 export interface FeatureAccess {
   readonly featureId: string;
@@ -61,6 +62,24 @@ export interface PurchaseController {
   purchase(product: StoreProduct): Promise<PurchaseResult>;
   restorePurchases(): Promise<RestoreResult>;
 }
+export type NuxiePurchaseController = PurchaseController;
+export interface NuxieDiagnosticsError {
+  readonly code: string;
+  readonly message: string;
+}
+export interface NuxieDiagnostics {
+  readonly sdkVersion: string;
+  readonly nativeVersion: string | null;
+  readonly contract: number;
+  readonly configured: boolean;
+  readonly status: NuxieStatus['state'];
+  readonly featureState: FeatureState;
+  readonly distinctId: string | null;
+  readonly isIdentified: boolean;
+  readonly featureCount: number;
+  readonly lastError: NuxieDiagnosticsError | null;
+  readonly hints: readonly string[];
+}
 export interface NuxieConfiguration {
   readonly apiKeys: { readonly ios: string; readonly android: string };
   readonly environment?: 'production' | 'development';
@@ -68,7 +87,6 @@ export interface NuxieConfiguration {
   readonly experiencesEnabled?: boolean;
   readonly redactSensitiveData?: boolean;
   readonly testStoreEnabled?: boolean;
-  readonly webCheckoutRouting?: WebCheckoutRouting;
   readonly billing?: { readonly mode: 'native'; readonly handling?: 'full' | 'observer' }
     | { readonly mode: 'external'; readonly controller: PurchaseController };
 }
@@ -110,29 +128,54 @@ export interface WebClaimRedemptionResult {
   readonly status: string;
   readonly outcome: string;
   readonly kind: string;
-  readonly isBreakoutReturn: boolean;
+  readonly isWebSessionReturn: boolean;
   readonly personId: string | null;
   readonly verifiedEmail: string | null;
   readonly stripeCustomerId: string | null;
   readonly entitlements: Readonly<Record<string, boolean>>;
   readonly features: Readonly<Record<string, WebClaimFeatureAccess>>;
+  readonly customerProperties: JsonObject;
   readonly webContext: WebClaimContext | null;
-  readonly breakoutId: string | null;
+  readonly authoredExperienceId: string | null;
+  readonly returnRoute: string | null;
+  readonly returnParams: Readonly<Record<string, string>> | null;
+  readonly returnMode: WebReturnMode | null;
+  readonly persistedState: JsonObject | null;
+  readonly sessionId: string | null;
+  readonly cancelled: boolean;
 }
 export interface WebClaimLinkOptions {
   readonly claimQueryParameter?: string;
 }
-export interface WebBreakoutRequest {
-  readonly experienceId: string;
-  readonly productId: string;
-  readonly variantId?: string;
+export interface WebSessionRequest {
+  readonly authoredExperienceId?: string;
+  readonly experienceId?: string;
+  readonly experienceVersionId?: string;
+  readonly targetRoute?: string;
+  readonly targetParams?: Readonly<Record<string, string>>;
+  readonly targetQuery?: string;
+  readonly persistedState?: JsonObject;
+  readonly productId?: string;
   readonly locale?: string;
-  readonly screenState?: Readonly<Record<string, ScalarValue>>;
   readonly customerEmail?: string;
 }
-export interface WebBreakoutSession {
-  readonly breakoutId: string;
-  readonly entryUrl: string;
+export interface WebSession {
+  readonly sessionId: string;
+  readonly sessionUrl: string;
+  readonly expiresAtMs: number;
+  readonly precreatedStripeSessionId: string | null;
+}
+export interface WebSessionStatus {
+  readonly sessionId: string;
+  readonly status: WebSessionLifecycleStatus;
+  readonly authoredExperienceId: string | null;
+  readonly targetRoute: string | null;
+  readonly returnRoute: string | null;
+  readonly returnParams: Readonly<Record<string, string>> | null;
+  readonly returnMode: WebReturnMode | null;
+  readonly persistedState: JsonObject | null;
+  readonly claimToken: string | null;
+  readonly completedAtMs: number | null;
   readonly expiresAtMs: number;
 }
 export interface NuxieClient {
@@ -153,9 +196,11 @@ export interface NuxieClient {
   handleDeepLink(url: string, options?: WebClaimLinkOptions): Promise<WebClaimRedemptionResult | null>;
   handleIntent(options?: WebClaimLinkOptions): Promise<WebClaimRedemptionResult | null>;
   redeemWebClaim(token: string): Promise<WebClaimRedemptionResult>;
-  prepareWebBreakout(request: WebBreakoutRequest): Promise<WebBreakoutSession>;
-  openWebBreakout(session: WebBreakoutSession): Promise<void>;
-  startWebBreakout(request: WebBreakoutRequest): Promise<WebBreakoutSession>;
+  prepareWebSession(request: WebSessionRequest): Promise<WebSession>;
+  openWebSession(session: WebSession): Promise<void>;
+  openWebSession(request: WebSessionRequest): Promise<WebSession>;
+  getWebSessionStatus(sessionId: string): Promise<WebSessionStatus>;
+  reconcilePendingWebSession(): Promise<void>;
   hasFeature(featureId: string, options?: FeatureCheckOptions): Promise<FeatureAccess>;
   spendFeature(featureId: string, options?: SpendFeatureOptions): Promise<SpendResult>;
   refreshFeatures(): Promise<Readonly<Record<string, FeatureAccess>>>;
@@ -164,5 +209,6 @@ export interface NuxieClient {
   onAppAction(listener: (action: AppAction) => void): Unsubscribe;
   onWebClaimRedeemed(listener: (result: WebClaimRedemptionResult) => void): Unsubscribe;
   onError(listener: (error: Error) => void): Unsubscribe;
+  diagnose(): Promise<NuxieDiagnostics>;
   shutdown(): Promise<void>;
 }

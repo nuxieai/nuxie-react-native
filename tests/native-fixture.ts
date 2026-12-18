@@ -18,7 +18,7 @@ export function fixture() {
   const module: Spec = {
     configure: async input => {
       record('configure', input); session = JSON.parse(input).session;
-      return JSON.stringify({ contract: 3, session, nativeVersion: '0.11.0', snapshot: empty });
+      return JSON.stringify({ contract: 3, session, nativeVersion: '0.12.0', snapshot: empty });
     },
     shutdown: async (...args) => record('shutdown', ...args),
     identify: async (...args) => record('identify', ...args),
@@ -44,12 +44,13 @@ export function fixture() {
           status: 'redeemed',
           outcome: 'folded_web_person',
           kind: 'web_claim',
-          isBreakoutReturn: false,
+          isWebSessionReturn: false,
           personId: 'person_1',
           verifiedEmail: 'alice@example.com',
           stripeCustomerId: 'cus_123',
           entitlements: { pro: true },
           features: { pro: { active: true, unlimited: true, balance: null, endsAtMs: 1_800_000_000_000 } },
+          customerProperties: { goal: 'focus' },
           webContext: {
             experienceId: 'exp_web_1',
             productId: 'prod_yearly',
@@ -58,7 +59,13 @@ export function fixture() {
             attribution: { utm_source: 'meta' },
             values: { plan: 'yearly' },
           },
-          breakoutId: null,
+          authoredExperienceId: null,
+          returnRoute: null,
+          returnParams: null,
+          returnMode: null,
+          persistedState: null,
+          sessionId: null,
+          cancelled: false,
         },
       });
     },
@@ -71,34 +78,60 @@ export function fixture() {
       return JSON.stringify({
         status: 'redeemed',
         outcome: 'same_person',
-        kind: 'breakout_return',
-        isBreakoutReturn: true,
+        kind: 'web_session_return',
+        isWebSessionReturn: true,
         personId: 'person_1',
         verifiedEmail: 'alice@example.com',
         stripeCustomerId: 'cus_123',
         entitlements: { pro: true },
         features: { pro: { active: true, unlimited: false, balance: 10, endsAtMs: null } },
+        customerProperties: {},
         webContext: null,
-        breakoutId: 'brk_123',
+        authoredExperienceId: 'exp_onboarding',
+        returnRoute: 'confirm',
+        returnParams: { step: '2' },
+        returnMode: 'replace',
+        persistedState: { plan: 'yearly', steps: [1, 2] },
+        sessionId: 'wss_123',
+        cancelled: false,
       });
     },
-    prepareWebBreakout: async (attachedSession, request) => {
-      record('prepareWebBreakout', attachedSession, request);
+    prepareWebSession: async (attachedSession, request) => {
+      record('prepareWebSession', attachedSession, request);
       return JSON.stringify({
-        breakoutId: 'brk_123',
-        entryUrl: 'https://demo.nuxie.app/b/brk_entry_123',
+        sessionId: 'wss_123',
+        sessionUrl: 'https://demo.nuxie.app/s/tok_123',
+        expiresAtMs: 1_800_000_600_000,
+        precreatedStripeSessionId: 'cs_test_123',
+      });
+    },
+    openPreparedWebSession: async (...args) => record('openPreparedWebSession', ...args),
+    openWebSession: async (attachedSession, request) => {
+      record('openWebSession', attachedSession, request);
+      return JSON.stringify({
+        sessionId: 'wss_456',
+        sessionUrl: 'https://demo.nuxie.app/s/tok_456',
+        expiresAtMs: 1_800_000_900_000,
+        precreatedStripeSessionId: null,
+      });
+    },
+    getWebSessionStatus: async (attachedSession, sessionId) => {
+      record('getWebSessionStatus', attachedSession, sessionId);
+      return JSON.stringify({
+        sessionId,
+        status: 'completed',
+        authoredExperienceId: 'exp_onboarding',
+        targetRoute: 'checkout',
+        returnRoute: 'confirm',
+        returnParams: { step: '2' },
+        returnMode: 'replace',
+        persistedState: { plan: 'yearly' },
+        claimToken: 'tok_return_123',
+        completedAtMs: 1_800_000_100_000,
         expiresAtMs: 1_800_000_600_000,
       });
     },
-    openWebBreakout: async (...args) => record('openWebBreakout', ...args),
-    startWebBreakout: async (attachedSession, request) => {
-      record('startWebBreakout', attachedSession, request);
-      return JSON.stringify({
-        breakoutId: 'brk_456',
-        entryUrl: 'https://demo.nuxie.app/b/brk_entry_456',
-        expiresAtMs: 1_800_000_900_000,
-      });
-    },
+    reconcilePendingWebSession: async (...args) => record('reconcilePendingWebSession', ...args),
     hasFeature: async (_session, featureId, options) => {
       record('hasFeature', _session, featureId, options);
       return JSON.stringify(meter(featureId));

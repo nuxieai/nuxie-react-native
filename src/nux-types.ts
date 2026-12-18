@@ -417,6 +417,11 @@ export interface NuxPresentationHandle {
   dismiss(reason?: string): Promise<void>;
 }
 
+export interface NuxIntrinsicSize {
+  readonly width: number;
+  readonly height: number;
+}
+
 export interface NuxViewRef {
   updateResources(resources: Readonly<Record<string, NuxValue>>): Promise<void>;
   setResource(name: string, value: NuxValue): Promise<void>;
@@ -424,7 +429,77 @@ export interface NuxViewRef {
   dismiss(reason?: string): Promise<void>;
 }
 
+const VALID_CACHE_POLICIES: ReadonlySet<string> = new Set<NuxCachePolicy>([
+  'cache_first_then_refresh',
+  'network_first_with_fallback',
+  'cache_only',
+]);
+
+const VALID_PRESENTATION_MODES: ReadonlySet<string> = new Set<NuxPresentationMode>([
+  'automatic',
+  'inline_only',
+  'native_modals',
+]);
+
+const VALID_COLOR_SCHEMES: ReadonlySet<string> = new Set<NuxColorSchemeMode>([
+  'system',
+  'light',
+  'dark',
+]);
+
+const VALID_STORE_PURCHASE_STATUSES: ReadonlySet<string> = new Set<NuxStorePurchaseStatus>([
+  'completed',
+  'canceled',
+  'failed',
+  'pending',
+]);
+
+export function validateCachePolicy(value: unknown): NuxCachePolicy {
+  if (typeof value !== 'string' || !VALID_CACHE_POLICIES.has(value)) {
+    throw new NuxieError('invalidArgument', `Unknown NuxCachePolicy '${String(value)}'.`);
+  }
+  return value as NuxCachePolicy;
+}
+
+export function validatePresentationMode(value: unknown): NuxPresentationMode {
+  if (typeof value !== 'string' || !VALID_PRESENTATION_MODES.has(value)) {
+    throw new NuxieError('invalidArgument', `Unknown NuxPresentationMode '${String(value)}'.`);
+  }
+  return value as NuxPresentationMode;
+}
+
+export function validateColorSchemeMode(value: unknown): NuxColorSchemeMode {
+  if (typeof value !== 'string' || !VALID_COLOR_SCHEMES.has(value)) {
+    throw new NuxieError('invalidArgument', `Unknown NuxColorSchemeMode '${String(value)}'.`);
+  }
+  return value as NuxColorSchemeMode;
+}
+
+export function normalizeStorePurchaseStatus(value: unknown): NuxStorePurchaseStatus {
+  if (typeof value === 'string' && VALID_STORE_PURCHASE_STATUSES.has(value)) {
+    return value as NuxStorePurchaseStatus;
+  }
+  return 'failed';
+}
+
+function isPlausiblePublicKey(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('nuxpub1:')) {
+    const body = trimmed.slice('nuxpub1:'.length);
+    return body.length > 0 && /^[A-Za-z0-9+/=_-]+$/.test(body);
+  }
+  if (trimmed.includes('-----BEGIN ') && trimmed.includes('-----END ')) {
+    return true;
+  }
+  return trimmed.length >= 43 && /^[A-Za-z0-9+/]+={0,2}$/.test(trimmed);
+}
+
 export function validateTrustPolicy(policy: NuxTrustPolicy): Record<string, unknown> {
+  if (!policy || typeof policy !== 'object' || Array.isArray(policy)) {
+    throw new NuxieError('invalidTrustPolicy', 'Missing NuxTrustPolicy.');
+  }
   switch (policy.kind) {
     case 'app_bundle':
       return { kind: 'app_bundle' };
@@ -433,15 +508,15 @@ export function validateTrustPolicy(policy: NuxTrustPolicy): Record<string, unkn
     case 'unsigned_remote_unsafe':
       return { kind: 'unsigned_remote_unsafe' };
     case 'signed': {
-      if (!policy.publicKeys || policy.publicKeys.length < 1 || policy.publicKeys.length > 16) {
+      if (!Array.isArray(policy.publicKeys) || policy.publicKeys.length < 1 || policy.publicKeys.length > 16) {
         throw new NuxieError('invalidTrustPolicy', 'Signed trust policy requires between 1 and 16 pinned public keys.');
       }
       for (const k of policy.publicKeys) {
-        if (!k.key || !k.key.trim()) {
-          throw new NuxieError('invalidPublicKey', 'Pinned public key text must not be empty.');
+        if (!k || typeof k !== 'object' || !isPlausiblePublicKey(k.key)) {
+          throw new NuxieError('invalidPublicKey', 'Pinned public key text is invalid or empty.');
         }
       }
-      if (!policy.bundleId || !policy.bundleId.trim()) {
+      if (typeof policy.bundleId !== 'string' || !policy.bundleId.trim()) {
         throw new NuxieError('invalidTrustPolicy', 'Signed trust policy requires a non-empty bundleId.');
       }
       if (
@@ -453,12 +528,25 @@ export function validateTrustPolicy(policy: NuxTrustPolicy): Record<string, unkn
       if (
         policy.clockSkewToleranceMs !== undefined &&
         (
+          typeof policy.clockSkewToleranceMs !== 'number' ||
           !Number.isFinite(policy.clockSkewToleranceMs) ||
           policy.clockSkewToleranceMs < 0 ||
           policy.clockSkewToleranceMs > Number.MAX_SAFE_INTEGER
         )
       ) {
         throw new NuxieError('invalidTrustPolicy', 'clockSkewToleranceMs must be a finite number in [0, MAX_SAFE_INTEGER].');
+      }
+      if (
+        policy.antiRollbackTrustDomain !== undefined &&
+        typeof policy.antiRollbackTrustDomain !== 'string'
+      ) {
+        throw new NuxieError('invalidTrustPolicy', 'antiRollbackTrustDomain must be a string.');
+      }
+      if (
+        policy.watermarkStoragePath !== undefined &&
+        typeof policy.watermarkStoragePath !== 'string'
+      ) {
+        throw new NuxieError('invalidTrustPolicy', 'watermarkStoragePath must be a string.');
       }
       return {
         kind: 'signed',
@@ -472,18 +560,26 @@ export function validateTrustPolicy(policy: NuxTrustPolicy): Record<string, unkn
         ...(policy.antiRollbackTrustDomain ? { antiRollbackTrustDomain: policy.antiRollbackTrustDomain } : {}),
       };
     }
+    default:
+      throw new NuxieError(
+        'invalidTrustPolicy',
+        `Unknown NuxTrustPolicy kind '${String((policy as { kind?: unknown }).kind)}'.`,
+      );
   }
 }
 
 export function serializeNuxSource(source: NuxSource): Record<string, unknown> {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) {
+    throw new NuxieError('invalidArgument', 'Missing NuxSource.');
+  }
   switch (source.kind) {
     case 'app_bundle':
-      if (!source.name || !source.name.trim()) {
+      if (typeof source.name !== 'string' || !source.name.trim()) {
         throw new NuxieError('invalidArgument', 'app_bundle name must not be empty.');
       }
       return { kind: 'app_bundle', name: source.name, trust: { kind: 'app_bundle' } };
     case 'directory':
-      if (!source.path || !source.path.trim()) {
+      if (typeof source.path !== 'string' || !source.path.trim()) {
         throw new NuxieError('invalidArgument', 'directory path must not be empty.');
       }
       return {
@@ -492,7 +588,7 @@ export function serializeNuxSource(source: NuxSource): Record<string, unknown> {
         trust: validateTrustPolicy(source.trust ?? NuxTrustPolicy.development()),
       };
     case 'archive':
-      if (!source.path || !source.path.trim()) {
+      if (typeof source.path !== 'string' || !source.path.trim()) {
         throw new NuxieError('invalidArgument', 'archive path must not be empty.');
       }
       return {
@@ -505,18 +601,27 @@ export function serializeNuxSource(source: NuxSource): Record<string, unknown> {
       try {
         parsed = new URL(source.url);
       } catch {
-        throw new NuxieError('invalidURL', `Invalid remote NuxSource URL: '${source.url}'.`);
+        throw new NuxieError('invalidURL', `Invalid remote NuxSource URL: '${String(source.url)}'.`);
       }
       if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
         throw new NuxieError('invalidURL', 'Remote NuxSource URL must use http or https.');
       }
+      const trust = validateTrustPolicy(source.trust);
+      if (parsed.protocol === 'http:' && trust.kind === 'development' && trust.allowLoopbackHttp === false) {
+        throw new NuxieError('invalidURL', 'Loopback HTTP is disabled by NuxTrustPolicy.development({ allowLoopbackHttp: false }).');
+      }
       return {
         kind: 'remote',
         url: source.url,
-        trust: validateTrustPolicy(source.trust),
-        cachePolicy: source.cachePolicy ?? 'cache_first_then_refresh',
+        trust,
+        cachePolicy: validateCachePolicy(source.cachePolicy ?? 'cache_first_then_refresh'),
       };
     }
+    default:
+      throw new NuxieError(
+        'invalidArgument',
+        `Unsupported NuxSource kind '${String((source as { kind?: unknown }).kind)}'.`,
+      );
   }
 }
 
@@ -534,8 +639,8 @@ export function serializeSessionStartPayload(
     resources: encodeNuxValueMap(configuration.resources ?? {}),
     ...(configuration.startEvent ? { startEvent: configuration.startEvent } : {}),
     startArguments: encodeNuxValueMap(configuration.startArguments ?? {}),
-    presentationMode: configuration.presentationMode ?? 'automatic',
-    colorScheme: configuration.colorScheme ?? 'system',
+    presentationMode: validatePresentationMode(configuration.presentationMode ?? 'automatic'),
+    colorScheme: validateColorSchemeMode(configuration.colorScheme ?? 'system'),
     ...(configuration.persistencePath ? { persistencePath: configuration.persistencePath } : {}),
     useDefaultAppAdapter: configuration.useDefaultAppAdapter ?? true,
     storeMode,

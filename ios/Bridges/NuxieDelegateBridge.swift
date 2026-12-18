@@ -82,23 +82,59 @@ func webClaimRedemptionDictionary(_ result: WebClaimRedemptionResult) -> [String
     "status": result.status,
     "outcome": result.outcome,
     "kind": result.kind,
-    "isBreakoutReturn": result.isBreakoutReturn,
+    "isWebSessionReturn": result.isWebSessionReturn,
     "personId": nuxieNullable(result.personId),
     "verifiedEmail": nuxieNullable(result.verifiedEmail),
     "stripeCustomerId": nuxieNullable(result.stripeCustomerId),
     "entitlements": result.entitlements,
     "features": features,
+    "customerProperties": result.customerProperties.mapValues(webJSONValue),
     "webContext": nuxieNullable(webContext),
-    "breakoutId": nuxieNullable(result.breakoutId),
+    "authoredExperienceId": nuxieNullable(result.authoredExperienceId),
+    "returnRoute": nuxieNullable(result.returnRoute),
+    "returnParams": nuxieNullable(result.returnParams),
+    "returnMode": nuxieNullable(result.returnMode?.rawValue),
+    "persistedState": nuxieNullable(result.persistedState?.mapValues(webJSONValue)),
+    "sessionId": nuxieNullable(result.sessionId),
+    "cancelled": result.cancelled,
   ]
 }
 
-func webBreakoutSessionDictionary(_ session: WebBreakoutSession) -> [String: Any] {
+func webSessionDictionary(_ session: WebSession) -> [String: Any] {
   [
-    "breakoutId": session.breakoutId,
-    "entryUrl": session.entryURL.absoluteString,
+    "sessionId": session.sessionId,
+    "sessionUrl": session.sessionUrl.absoluteString,
     "expiresAtMs": Int64((session.expiresAt.timeIntervalSince1970 * 1_000).rounded()),
+    "precreatedStripeSessionId": nuxieNullable(session.precreatedStripeSessionId),
   ]
+}
+
+func webSessionStatusDictionary(_ status: WebSessionStatus) -> [String: Any] {
+  [
+    "sessionId": status.sessionId,
+    "status": status.status.rawValue,
+    "authoredExperienceId": nuxieNullable(status.authoredExperienceId),
+    "targetRoute": nuxieNullable(status.targetRoute),
+    "returnRoute": nuxieNullable(status.returnRoute),
+    "returnParams": nuxieNullable(status.returnParams),
+    "returnMode": nuxieNullable(status.returnMode?.rawValue),
+    "persistedState": nuxieNullable(status.persistedState?.mapValues(webJSONValue)),
+    "claimToken": nuxieNullable(status.claimToken),
+    "completedAtMs": nuxieNullable(status.completedAt.map { Int64(($0.timeIntervalSince1970 * 1_000).rounded()) }),
+    "expiresAtMs": Int64((status.expiresAt.timeIntervalSince1970 * 1_000).rounded()),
+  ]
+}
+
+private func webJSONValue(_ value: WebJSONValue) -> Any {
+  switch value {
+  case .null: return NSNull()
+  case .bool(let flag): return flag
+  case .int(let number): return number
+  case .double(let number): return number.isFinite ? number : 0.0
+  case .string(let text): return text
+  case .array(let items): return items.map(webJSONValue)
+  case .object(let fields): return fields.mapValues(webJSONValue)
+  }
 }
 
 private func appActionValue(_ value: AppActionValue) -> Any {
