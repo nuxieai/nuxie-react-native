@@ -36,7 +36,7 @@ class NativeArtifactsTests(unittest.TestCase):
         path.write_text(json.dumps(receipt))
         return path
 
-    def android(self, include_machine=True):
+    def android(self):
         prefix = "ai/nuxie/nuxie-android/0.2.0-" + REVISION + "/nuxie-android-0.2.0-" + REVISION
         self.write(prefix + ".aar")
         self.write(prefix + ".module", b"{}")
@@ -45,12 +45,10 @@ class NativeArtifactsTests(unittest.TestCase):
             <version>1.2.3</version><scope>compile</scope></dependency>
             <dependency><groupId>example</groupId><artifactId>runtime</artifactId>
             <version>4.5.6</version><scope>runtime</scope></dependency></dependencies></project>''')
-        extra = {"machine": {"mode": "published", "checksum": "6" * 64}} if include_machine else {}
         return self.manifest("android", runtime={"mode": "published", "checksum": "2" * 64},
-                             maven={"groupId": "ai.nuxie", "artifactId": "nuxie-android", "version": "0.2.0-" + REVISION},
-                             **extra)
+                             maven={"groupId": "ai.nuxie", "artifactId": "nuxie-android", "version": "0.2.0-" + REVISION})
 
-    def ios(self, include_machine=True, machine_archs=("arm64",)):
+    def ios(self, include_machine=True):
         runtime = "runtime/Nux.xcframework"
         slice_name = "ios-arm64_x86_64-simulator"
         self.write(runtime + "/Info.plist", plistlib.dumps({"AvailableLibraries": [{
@@ -59,28 +57,13 @@ class NativeArtifactsTests(unittest.TestCase):
         self.write(runtime + "/" + slice_name + "/libnux_capi.a")
         self.write(runtime + "/" + slice_name + "/Headers/module.modulemap")
         self.write(runtime + "/" + slice_name + "/Headers/nux_capi.h")
+        self.write(runtime + "/" + slice_name + "/Headers/nux_machine.h")
         native_deps = [{"module": "NuxC",
                         "library": runtime + "/" + slice_name + "/libnux_capi.a",
                         "headers": runtime + "/" + slice_name + "/Headers",
                         "moduleMap": runtime + "/" + slice_name + "/Headers/module.modulemap",
                         "sdkFrameworks": ["Metal", "Foundation"]}]
-        swift_deps = ["NuxEngine", "Nux"]
-        if include_machine:
-            machine = "runtime/NuxMachine.xcframework"
-            machine_slice = "ios-arm64-simulator"
-            self.write(machine + "/Info.plist", plistlib.dumps({"AvailableLibraries": [{
-                "LibraryIdentifier": machine_slice, "LibraryPath": "libnux_machine_capi.a", "HeadersPath": "Headers",
-                "SupportedPlatform": "ios", "SupportedPlatformVariant": "simulator", "SupportedArchitectures": list(machine_archs)}]}))
-            self.write(machine + "/" + machine_slice + "/libnux_machine_capi.a")
-            self.write(machine + "/" + machine_slice + "/Headers/NuxMachineC/module.modulemap")
-            self.write(machine + "/" + machine_slice + "/Headers/NuxMachineC/nux_machine.h")
-            native_deps.append({"module": "NuxMachineC",
-                                "library": machine + "/" + machine_slice + "/libnux_machine_capi.a",
-                                "headers": machine + "/" + machine_slice + "/Headers",
-                                "moduleMap": machine + "/" + machine_slice + "/Headers/NuxMachineC/module.modulemap",
-                                "architectures": list(machine_archs),
-                                "sdkFrameworks": ["Foundation", "Network", "UIKit"]})
-            swift_deps.append("NuxMachine")
+        swift_deps = ["NuxEngine", "Nux", "NuxMachine"] if include_machine else ["NuxEngine", "Nux"]
         framework = "ios-simulator/Release/Nuxie.framework"
         self.write(framework + "/Nuxie")
         self.write(framework + "/Headers/Nuxie.h")
@@ -94,7 +77,7 @@ class NativeArtifactsTests(unittest.TestCase):
                    "swiftModules": [], "swiftHeaders": [], "swiftDependencies": swift_deps,
                    "resourceBundles": [bundle, engine_bundle], "nativeDependencies": native_deps}
         for architecture in product["architectures"]:
-            modules = ("Nuxie", "Nux", "NuxEngine", "NuxMachine") if include_machine and architecture in machine_archs else ("Nuxie", "Nux", "NuxEngine")
+            modules = ("Nuxie", "Nux", "NuxEngine", "NuxMachine") if include_machine else ("Nuxie", "Nux", "NuxEngine")
             for module in modules:
                 prefix = "ios-simulator/Release/static/" + architecture + "/"
                 for key, suffix, stem in (("staticLibraries", ".a", "lib" + module),
@@ -109,14 +92,6 @@ class NativeArtifactsTests(unittest.TestCase):
         self.assertIn("aar_import(", result["build"])
         self.assertIn("deps = ['@maven//:api', '@maven//:runtime']", result["build"])
 
-    def test_android_rejects_local_machine_provenance(self):
-        path = self.android()
-        receipt = json.loads(path.read_text())
-        receipt["machine"]["mode"] = "local"
-        path.write_text(json.dumps(receipt))
-        with self.assertRaisesRegex(ValueError, "published NuxMachine"):
-            verify(path, "android", REVISION, {"example:api:1.2.3": "@maven//:api", "example:runtime:4.5.6": "@maven//:runtime"})
-
     def test_android_missing_pom_edge_fails(self):
         with self.assertRaisesRegex(ValueError, "example:api:1.2.3"):
             verify(self.android(), "android", REVISION)
@@ -125,17 +100,15 @@ class NativeArtifactsTests(unittest.TestCase):
         result = verify(self.ios(), "ios", REVISION)
         self.assertIn("apple_static_xcframework_import(", result["build"])
         self.assertIn("name = 'runtime'", result["build"])
-        self.assertIn("name = 'machine'", result["build"])
-        self.assertIn("sdk_frameworks = ['Foundation', 'Network', 'UIKit']", result["build"])
+        self.assertNotIn("name = 'machine'", result["build"])
         self.assertIn("apple_dynamic_framework_import(", result["build"])
         self.assertIn("module_name = 'Nux'", result["build"])
         self.assertIn("module_name = 'NuxMachine'", result["build"])
         self.assertIn("module_name = 'Nuxie'", result["build"])
-        self.assertIn("deps = [':ios_simulator_release_arm64_NuxEngine', ':machine']", result["build"])
+        self.assertIn("deps = [':ios_simulator_release_arm64_NuxEngine', ':runtime']", result["build"])
         self.assertIn("deps = [':ios_simulator_release_arm64_NuxEngine', ':ios_simulator_release_arm64_Nux', ':ios_simulator_release_arm64_NuxMachine', ':ios_simulator_release_arm64_headers']", result["build"])
-        self.assertIn("deps = [':ios_simulator_release_x86_64_NuxEngine', ':ios_simulator_release_x86_64_Nux', ':ios_simulator_release_x86_64_headers']", result["build"])
+        self.assertIn("deps = [':ios_simulator_release_x86_64_NuxEngine', ':ios_simulator_release_x86_64_Nux', ':ios_simulator_release_x86_64_NuxMachine', ':ios_simulator_release_x86_64_headers']", result["build"])
         self.assertIn("alias(name = 'nux'", result["build"])
-        self.assertIn("artifacts/runtime/NuxMachine.xcframework/ios-arm64-simulator/Headers/NuxMachineC", result["build"])
         self.assertIn("@apple_support//constraints:simulator", result["build"])
         self.assertIn("@platforms//cpu:x86_64", result["build"])
         self.assertIn("apple_bundle_import(", result["build"])

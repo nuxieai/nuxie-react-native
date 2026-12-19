@@ -13,8 +13,11 @@ const expected = readFileSync(new URL(`${artifact}.sha256`, root), 'utf8').trim(
 assert.equal(createHash('sha256').update(bytes).digest('hex'), expected, 'Native artifact digest differs');
 const archiveFiles = execFileSync('unzip', ['-Z1', new URL(artifact, root).pathname], { encoding: 'utf8' }).split('\n');
 for (const abi of ['arm64-v8a', 'x86_64']) {
-  for (const lib of ['libc++_shared.so', 'libnux_capi.so', 'libnux_machine_capi.so', 'libnuxie_runtime_android.so']) {
+  for (const lib of ['libnux_capi.so', 'libnuxie_runtime_android.so']) {
     assert(archiveFiles.includes(`jni/${abi}/${lib}`), `Missing jni/${abi}/${lib}`);
+  }
+  for (const forbidden of ['libc++_shared.so', 'libnux_machine_capi.so']) {
+    assert(!archiveFiles.includes(`jni/${abi}/${forbidden}`), `Unexpected legacy jni/${abi}/${forbidden}`);
   }
 }
 for (const library of archiveFiles.filter(path => /^jni\/(arm64-v8a|x86_64)\/.*\.so$/.test(path))) {
