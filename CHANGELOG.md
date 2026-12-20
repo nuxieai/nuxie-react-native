@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0]
+
+- Updated `NATIVE-PINS.json` to `0.13.0` pinned to `nuxie-ios` `0617d83b8e8e8c7eac2095e1a2da0c2b13d4db2a` (`0.13.0`) and `nuxie-android` `da04c2d15ba0881372da40c0200cc5176ecd219a` (`0.13.0`), and synced package metadata, `WRAPPER_VERSION`, SwiftPM `Package.resolved`, `README.md`, and native batch provenance fixtures.
+- Upgraded the embedded native iOS and Android runtimes to `nux` `0.16.0` (`nux-apple-v0.16.0` / `nux-android-v0.16.0`), unifying `Nux` and `NuxMachine` into a single native runtime artifact.
+- **Breaking standalone bundle format change (`PRMP` v30 → v35):** Native standalone `.nux` runtimes now enforce a strict `PRMP` v35 floor. Standalone `.nux` bundles built for `0.12.0` (`planFormat: 30`) or earlier pre-v35 formats are rejected and must be rebuilt with a PRMP v35-compatible `nux` compiler (`0.16.0+`), re-signed when signed, and bumped in `version` when anti-rollback protection is enabled.
+- Inherited native `0.13.0` iOS and Android runtime improvements including Core Haptics / Android `Vibrator` haptic playback, expanded system permission and capability manifests, Phase 3C auth/health/system adapters, Screen-1 asset priority scheduling, and media streaming/prefetch hardening.
+
 ## [0.12.0]
 
 - Upgraded `NATIVE-PINS.json` to unified `schemaVersion: 2` pinned to `nuxie-ios` `d1899937186b4b0d58c6814440e7bcc92d863854` (`0.12.0`) and `nuxie-android` `7365977f6d060f74150edada867d5fd14ce03025` (`0.12.0`).

@@ -16,7 +16,7 @@ describe('client lifecycle', () => {
     const status = client.getStatus();
     expect(status.state).toBe('configured');
     if (status.state === 'configured') {
-      expect(status.versions).toEqual({ wrapper: '0.12.0', native: '0.12.0', contract: 3 });
+      expect(status.versions).toEqual({ wrapper: '0.13.0', native: '0.13.0', contract: 3 });
     }
     await expect(client.configure({ ...config, environment: 'development' })).rejects.toMatchObject({ code: 'alreadyConfigured' });
   });
@@ -461,7 +461,7 @@ describe('client.diagnose()', () => {
     const { native, client } = harness();
 
     const before = await client.diagnose();
-    expect(before.sdkVersion).toBe('0.12.0');
+    expect(before.sdkVersion).toBe('0.13.0');
     expect(before.configured).toBe(false);
     expect(before.status).toBe('unconfigured');
     expect(before.distinctId).toBeNull();
@@ -491,7 +491,7 @@ describe('client.diagnose()', () => {
     const anonDiag = await client.diagnose();
     expect(anonDiag.configured).toBe(true);
     expect(anonDiag.status).toBe('configured');
-    expect(anonDiag.nativeVersion).toBe('0.12.0');
+    expect(anonDiag.nativeVersion).toBe('0.13.0');
     expect(anonDiag.distinctId).toBe('anon-123');
     expect(anonDiag.isIdentified).toBe(false);
     expect(anonDiag.featureCount).toBe(0);
