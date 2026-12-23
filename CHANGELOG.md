@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.0]
+
+- Updated `NATIVE-PINS.json` to `0.14.0` pinned to `nuxie-ios` `12540acde66275422ecb6579f76e158bf3fa1143` (`0.14.0`) and `nuxie-android` `820f6f6f3c6879dcaff7d1753b6d79324a79ec87` (`0.14.0`), and synced package metadata, `WRAPPER_VERSION`, SwiftPM `Package.resolved`, `examples/bare/ios/Podfile.lock`, `README.md`, and native batch provenance fixtures.
+- Upgraded the embedded native iOS and Android runtimes to `nux` `0.17.0` (`nux-apple-v0.17.0` / `nux-android-v0.17.0`, source `a9f419961e97c3181dd49ce5e6e725c03d7400d9`), moving to C-API ABI v5 with zero legacy `.riv` engine code and ~24% smaller mobile runtimes (`Nux.xcframework` `aarch64-apple-ios`: 8.9 MB → 6.7 MB; Android `arm64-v8a/libnux_capi.so`: 6.24 MB → 4.78 MB).
+- **Breaking standalone bundle format change (`PRMP` v35 → v36):** Native standalone `.nux` runtimes now enforce a strict `PRMP` v36 floor. Standalone `.nux` bundles built for `0.13.0` (`planFormat: 35`) or earlier pre-v36 formats are rejected and must be rebuilt with a PRMP v36-compatible `nux` compiler (`0.17.0+`), re-signed when signed, and bumped in `version` when anti-rollback protection is enabled.
+- Inherited native `0.14.0` iOS and Android runtime improvements including Primer root `status-bar` and `home-bar` appearance wired to UIKit and Android `WindowInsetsControllerCompat`, plus `pk_draft` staging preview keys, W25 `PreviewSession` redemption, `show_experience` push delivery, and fail-closed HTTP `410` handling.
+
 ## [0.13.0]
 
 - Updated `NATIVE-PINS.json` to `0.13.0` pinned to `nuxie-ios` `0617d83b8e8e8c7eac2095e1a2da0c2b13d4db2a` (`0.13.0`) and `nuxie-android` `da04c2d15ba0881372da40c0200cc5176ecd219a` (`0.13.0`), and synced package metadata, `WRAPPER_VERSION`, SwiftPM `Package.resolved`, `README.md`, and native batch provenance fixtures.
