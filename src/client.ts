@@ -19,7 +19,7 @@ import type {
 import * as wire from './wire';
 
 const BRIDGE_CONTRACT = 3;
-const WRAPPER_VERSION = '0.13.0';
+const WRAPPER_VERSION = '0.14.0';
 const EMPTY = wire.frozen<FeatureSnapshot>({ state: 'unknown', all: {}, revision: '0', identityGeneration: '0' });
 const UNCONFIGURED = Object.freeze({ state: 'unconfigured' } as const);
 
