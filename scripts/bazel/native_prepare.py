@@ -120,7 +120,7 @@ def prepare(root, sdks, configuration='Debug', android_output=None):
                     supplied = publish_android_products(supplied, android_output, root, pins[sdk]['revision'])
                 products[sdk] = supplied
                 continue
-            source, producer = checkout(root, sdk, pins[sdk])
+            producer = native / sdk / "scripts/bazel/sdk.py"
             if sdk == 'ios':
                 if sys.platform != 'darwin':
                     raise ValueError('iOS native preparation requires macOS')
@@ -142,7 +142,15 @@ def prepare(root, sdks, configuration='Debug', android_output=None):
                 environment['_NUXIE_POOL_NESTED'] = '1'
             elif os.environ.get('NUXIE_HOMELAB') == '0' or os.environ.get('NUXIE_EXECUTION') == 'local':
                 environment['_NUXIE_POOL_NESTED'] = '1'
-            subprocess.run(command, cwd=source, env=environment, check=True)
+            from native_cache import location, reuse
+            index = command.index('--output')
+            destination = Path(command[index + 1])
+            entry = location(sdk, pins[sdk], command[index + 2:])
+            if not reuse(entry, destination, sdk, pins[sdk]['revision']):
+                source, actual = checkout(root, sdk, pins[sdk])
+                command[command.index(str(producer))] = str(actual)
+                subprocess.run(command, cwd=source, env=environment, check=True)
+                reuse(entry, destination, sdk, pins[sdk]['revision'], save=True)
             manifest = Path(command[command.index('--output') + 1]) / 'sdk-artifacts.json'
             products[sdk] = supplied_artifacts(sdk, pins[sdk], configuration, str(manifest))
     return products
