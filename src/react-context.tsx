@@ -107,7 +107,8 @@ export function NuxieProvider({
     if (!adapter) return;
 
     let active = true;
-    let pendingUrl: { url: string; fromInitial: boolean } | null = null;
+    const pendingUrls: Array<{ url: string; fromInitial: boolean }> = [];
+    const MAX_PENDING_URLS = 8;
 
     const reportError = (error: unknown) => {
       if (!active) return;
@@ -140,17 +141,30 @@ export function NuxieProvider({
       if (fromInitial && getConsumedInitialUrl(client, adapter) === trimmed) return;
       if (client.getStatus().state === 'configured') {
         dispatchUrl(trimmed, fromInitial);
-      } else if (!pendingUrl || !fromInitial) {
-        pendingUrl = { url: trimmed, fromInitial };
+      } else {
+        const existingIndex = pendingUrls.findIndex(item => item.url === trimmed);
+        if (existingIndex !== -1) {
+          if (fromInitial) pendingUrls[existingIndex] = { url: trimmed, fromInitial: true };
+          return;
+        }
+        if (fromInitial) {
+          pendingUrls.unshift({ url: trimmed, fromInitial: true });
+        } else {
+          pendingUrls.push({ url: trimmed, fromInitial: false });
+        }
+        if (pendingUrls.length > MAX_PENDING_URLS) {
+          pendingUrls.splice(MAX_PENDING_URLS);
+        }
       }
     };
 
     const offStatus = client.subscribeStatus(() => {
-      if (!active || !pendingUrl) return;
+      if (!active || pendingUrls.length === 0) return;
       if (client.getStatus().state === 'configured') {
-        const next = pendingUrl;
-        pendingUrl = null;
-        dispatchUrl(next.url, next.fromInitial);
+        const queued = pendingUrls.splice(0, pendingUrls.length);
+        for (const item of queued) {
+          dispatchUrl(item.url, item.fromInitial);
+        }
       }
     });
 
@@ -170,7 +184,7 @@ export function NuxieProvider({
 
     return () => {
       active = false;
-      pendingUrl = null;
+      pendingUrls.length = 0;
       offStatus();
       subscription.remove();
     };

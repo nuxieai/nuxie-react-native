@@ -131,7 +131,7 @@ describe('Expo Config Plugin (app.plugin.cjs)', () => {
     expect(base.android.intentFilters).toEqual([]);
   });
 
-  test('withNuxiePreview infers existing Expo config.scheme and supports full *.nuxie.app subdomain host', () => {
+  test('withNuxiePreview infers existing Expo config.scheme and omits broad Android App Link prefix without androidPlatformId', () => {
     const base = { name: 'App', slug: 'app', scheme: 'myapp' };
     const configured = previewPluginEntry(base, { previewSubdomain: 'acme.nuxie.app' });
     expect(configured.scheme).toBe('myapp');
@@ -142,12 +142,6 @@ describe('Expo Config Plugin (app.plugin.cjs)', () => {
       {
         action: 'VIEW',
         data: [{ scheme: 'myapp', host: 'nuxie-preview' }],
-        category: ['BROWSABLE', 'DEFAULT'],
-      },
-      {
-        action: 'VIEW',
-        autoVerify: true,
-        data: [{ scheme: 'https', host: 'acme.nuxie.app', pathPrefix: '/nuxie-preview/' }],
         category: ['BROWSABLE', 'DEFAULT'],
       },
     ]);

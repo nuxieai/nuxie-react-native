@@ -170,6 +170,17 @@ func previewSessionDictionary(_ info: PreviewSessionInfo) -> [String: Any] {
   ]
 }
 
+func previewRuntimeTransitionKey(_ state: PreviewSessionState) -> String {
+  switch state {
+  case .inactive:
+    return "inactive"
+  case .active(let info):
+    return "active:\(info.sessionId):\(info.stateGeneration)"
+  case .ended(_, let reason):
+    return "ended:\(reason.rawValue)"
+  }
+}
+
 func previewSessionStateDictionary(_ state: PreviewSessionState) -> [String: Any] {
   switch state {
   case .inactive:
