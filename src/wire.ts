@@ -5,9 +5,15 @@ import type {
   FeatureChange,
   FeatureSnapshot,
   JsonObject,
+  NuxieDeepLinkResult,
+  PreviewPinMode,
+  PreviewSession,
+  PreviewSessionState,
+  PreviewTargetKind,
   RestoreResult,
   ScalarValue,
   SpendResult,
+  StartPreviewSessionOptions,
   StoreProduct,
   WebClaimContext,
   WebClaimFeatureAccess,
@@ -230,6 +236,72 @@ export function webSessionStatus(value: unknown): WebSessionStatus {
 export function webClaimLinkOptions(options?: WebClaimLinkOptions): string {
   if (!options || options.claimQueryParameter === undefined) return '{}';
   return json({ claimQueryParameter: text(options.claimQueryParameter, 'claimQueryParameter') });
+}
+function previewTargetKind(value: unknown): PreviewTargetKind {
+  const kind = string(value);
+  if (kind === 'draft' || kind === 'production') return kind;
+  return invalid('Unknown preview target kind');
+}
+function previewPinMode(value: unknown): PreviewPinMode {
+  const mode = string(value);
+  if (mode === 'pinned' || mode === 'follow_head') return mode;
+  return invalid('Unknown preview pin mode');
+}
+export function previewSession(value: unknown): PreviewSession {
+  const v = object(value);
+  const sessionId = string(v.sessionId);
+  const stateGeneration = number(v.stateGeneration);
+  const namespace = typeof v.namespace === 'string' && v.namespace.length > 0
+    ? v.namespace
+    : `ps:${sessionId}_g${stateGeneration}`;
+  return frozen({
+    sessionId,
+    targetKind: previewTargetKind(v.targetKind),
+    draftId: nullable(v.draftId, string),
+    draftName: nullable(v.draftName, string),
+    draftSlug: nullable(v.draftSlug, string),
+    targetReleaseId: nullable(v.targetReleaseId, string),
+    pinMode: previewPinMode(v.pinMode),
+    buildId: nullable(v.buildId, string),
+    stateGeneration,
+    clockOffsetSecs: number(v.clockOffsetSecs),
+    expiresAtMs: number(v.expiresAtMs),
+    initialExperienceId: nullable(v.initialExperienceId, string),
+    lastPushedExperienceId: nullable(v.lastPushedExperienceId, string),
+    pushSeq: number(v.pushSeq),
+    deviceName: nullable(v.deviceName, string),
+    namespace,
+  });
+}
+export function previewSessionState(value: unknown): PreviewSessionState {
+  const v = object(value);
+  const status = string(v.status);
+  if (status === 'inactive') return frozen({ status: 'inactive' });
+  if (status === 'active') return frozen({ status: 'active', session: previewSession(v.session) });
+  if (status === 'ended') {
+    return frozen({
+      status: 'ended',
+      session: nullable(v.session, previewSession),
+      reason: string(v.reason),
+      message: string(v.message),
+    });
+  }
+  return invalid('Unknown preview session state');
+}
+export function deepLinkResult(value: unknown): NuxieDeepLinkResult {
+  const v = object(value);
+  const kind = string(v.kind);
+  if (kind === 'preview') {
+    return frozen({ kind: 'preview', session: previewSession(v.session) });
+  }
+  if (kind === 'webClaim') {
+    return frozen({ kind: 'webClaim', webClaim: webClaimRedemption(v.webClaim) });
+  }
+  return invalid('Unknown deep link result kind');
+}
+export function startPreviewSessionOptions(options?: StartPreviewSessionOptions): string {
+  if (!options || options.deviceName === undefined) return '{}';
+  return json({ deviceName: text(options.deviceName, 'deviceName') });
 }
 export function webSessionRequest(request: WebSessionRequest): string {
   if (!request || typeof request !== 'object' || Array.isArray(request)) {

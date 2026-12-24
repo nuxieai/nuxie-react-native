@@ -82,6 +82,55 @@ export interface NuxieDiagnostics {
   readonly lastError: NuxieDiagnosticsError | null;
   readonly hints: readonly string[];
 }
+export type NuxiePreviewMode = 'automatic' | 'enabled' | 'disabled';
+export type PreviewTargetKind = 'draft' | 'production';
+export type PreviewPinMode = 'pinned' | 'follow_head';
+export type PreviewSessionEndedReason =
+  | 'expired'
+  | 'revoked'
+  | 'draft_published'
+  | 'draft_discarded'
+  | 'release_superseded'
+  | 'platform_mismatch'
+  | (string & {});
+
+export interface PreviewSession {
+  readonly sessionId: string;
+  readonly targetKind: PreviewTargetKind;
+  readonly draftId: string | null;
+  readonly draftName: string | null;
+  readonly draftSlug: string | null;
+  readonly targetReleaseId: string | null;
+  readonly pinMode: PreviewPinMode;
+  readonly buildId: string | null;
+  readonly stateGeneration: number;
+  readonly clockOffsetSecs: number;
+  readonly expiresAtMs: number;
+  readonly initialExperienceId: string | null;
+  readonly lastPushedExperienceId: string | null;
+  readonly pushSeq: number;
+  readonly deviceName: string | null;
+  readonly namespace: string;
+}
+
+export type PreviewSessionState =
+  | { readonly status: 'inactive' }
+  | { readonly status: 'active'; readonly session: PreviewSession }
+  | {
+      readonly status: 'ended';
+      readonly session: PreviewSession | null;
+      readonly reason: PreviewSessionEndedReason;
+      readonly message: string;
+    };
+
+export interface StartPreviewSessionOptions {
+  readonly deviceName?: string;
+}
+
+export type NuxieDeepLinkResult =
+  | { readonly kind: 'preview'; readonly session: PreviewSession }
+  | { readonly kind: 'webClaim'; readonly webClaim: WebClaimRedemptionResult };
+
 export interface NuxieConfiguration {
   readonly apiKeys: { readonly ios: string; readonly android: string };
   readonly environment?: 'production' | 'development';
@@ -89,6 +138,9 @@ export interface NuxieConfiguration {
   readonly experiencesEnabled?: boolean;
   readonly redactSensitiveData?: boolean;
   readonly testStoreEnabled?: boolean;
+  readonly previewMode?: NuxiePreviewMode;
+  readonly previewOverlayEnabled?: boolean;
+  readonly previewUrlScheme?: string;
   readonly billing?: { readonly mode: 'native'; readonly handling?: 'full' | 'observer' }
     | { readonly mode: 'external'; readonly controller: PurchaseController };
 }
@@ -195,8 +247,15 @@ export interface NuxieClient {
   dismiss(): Promise<void>;
   navigate(url: string): Promise<boolean>;
   canHandleWebClaimUrl(url: string, options?: WebClaimLinkOptions): Promise<boolean>;
-  handleDeepLink(url: string, options?: WebClaimLinkOptions): Promise<WebClaimRedemptionResult | null>;
-  handleIntent(options?: WebClaimLinkOptions): Promise<WebClaimRedemptionResult | null>;
+  canHandlePreviewUrl(url: string): Promise<boolean>;
+  handleDeepLink(url: string, options?: WebClaimLinkOptions): Promise<NuxieDeepLinkResult | null>;
+  handleIntent(options?: WebClaimLinkOptions): Promise<NuxieDeepLinkResult | null>;
+  getPreviewSessionState(): PreviewSessionState;
+  subscribePreviewSessionState(listener: () => void): Unsubscribe;
+  startPreviewSession(token: string, options?: StartPreviewSessionOptions): Promise<PreviewSession>;
+  resetPreviewSession(resetClock?: boolean): Promise<PreviewSession>;
+  exitPreviewSession(): Promise<void>;
+  onPreviewSessionStateChanged(listener: (state: PreviewSessionState) => void): Unsubscribe;
   redeemWebClaimUrl(url: string, options?: WebClaimLinkOptions): Promise<WebClaimRedemptionResult>;
   redeemWebClaimToken(token: string): Promise<WebClaimRedemptionResult>;
   prepareWebSession(request: WebSessionRequest): Promise<WebSession>;

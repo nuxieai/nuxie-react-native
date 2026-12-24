@@ -5,6 +5,9 @@ import ai.nuxie.sdk.billing.PurchaseHandlingMode
 import ai.nuxie.sdk.billing.RestoreResult
 import ai.nuxie.sdk.features.FeatureAccess
 import ai.nuxie.sdk.features.FeatureInfo
+import ai.nuxie.sdk.preview.PreviewSession
+import ai.nuxie.sdk.preview.PreviewSessionException
+import ai.nuxie.sdk.preview.PreviewSessionState
 import ai.nuxie.sdk.webfunnel.WebClaimRedemptionResult
 import ai.nuxie.sdk.webfunnel.WebFunnelException
 import ai.nuxie.sdk.webfunnel.WebSession
@@ -12,6 +15,7 @@ import ai.nuxie.sdk.webfunnel.WebSessionRequest
 import ai.nuxie.sdk.webfunnel.WebSessionStatus
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import com.facebook.react.bridge.*
 import com.facebook.react.common.LifecycleState
 import com.facebook.react.module.annotations.ReactModule
@@ -24,7 +28,7 @@ import java.lang.ref.WeakReference
 class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpec(context), LifecycleEventListener {
   companion object {
     const val NAME = "Nuxie"
-    private const val BRIDGE_CONTRACT = 3
+    private const val BRIDGE_CONTRACT = 4
     private var owner = WeakReference<NuxieModule>(null)
     private var configurationKey: String? = null
   }
@@ -32,6 +36,7 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
   private var session: String? = null
   private var standaloneEmitterToken: String? = null
   private var snapshotJob: Job? = null
+  private var previewJob: Job? = null
   private var handledIntentKey: String? = null
   private var identityTransitionEpoch: Long = 0L
   private var queuedIdentifiedId: String? = null
@@ -97,7 +102,7 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
     standaloneEmitterToken?.let { NuxStandaloneBridge.unregisterEmitter(it) }
     standaloneEmitterToken = null
     scope.launch {
-      snapshotJob?.cancel(); purchases.cancelPending("runtime_invalidated")
+      snapshotJob?.cancel(); previewJob?.cancel(); purchases.cancelPending("runtime_invalidated")
       cachedWebSessions.clear(); handledIntentKey = null; identityTransitionEpoch += 1L; queuedIdentifiedId = null
       session = null
       if (owner.get() === this@NuxieModule) { owner.clear(); if (Nuxie.listener === listener) Nuxie.listener = null }
@@ -125,6 +130,8 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
           error.retryAfterMillis?.let { putDouble("retryAfterMs", it.toDouble()) }
         }
         promise.reject(error.code, error.message, error, info)
+      } catch (error: PreviewSessionException) {
+        promise.reject(error.toWireCode(), error.message, error)
       } catch (error: Exception) {
         val code = when (error) {
           is BridgeFailure -> error.code
@@ -149,7 +156,7 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
     if (configurationKey != null && configurationKey != key) throw BridgeFailure("alreadyConfigured", "Shutdown before changing configuration")
     if (Nuxie.isSetup && configurationKey == null) throw BridgeFailure("alreadyConfigured", "Nuxie was configured outside React Native")
     owner = WeakReference(this); session = attached
-    purchases.cancelPending("session_replaced"); snapshotJob?.cancel(); cachedWebSessions.clear(); handledIntentKey = null; identityTransitionEpoch += 1L; queuedIdentifiedId = null
+    purchases.cancelPending("session_replaced"); snapshotJob?.cancel(); previewJob?.cancel(); cachedWebSessions.clear(); handledIntentKey = null; identityTransitionEpoch += 1L; queuedIdentifiedId = null
     try {
       val config = NuxieConfiguration(apiKey = apiKey).apply {
         environment = if (input.optString("environment") == "development") NuxieEnvironment.DEVELOPMENT else NuxieEnvironment.PRODUCTION
@@ -166,6 +173,17 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
         if (input.has("testStoreEnabled") && !input.isNull("testStoreEnabled")) {
           testStoreEnabled = input.getBoolean("testStoreEnabled")
         }
+        previewMode = when (input.optString("previewMode")) {
+          "enabled" -> NuxiePreviewMode.ENABLED
+          "disabled" -> NuxiePreviewMode.DISABLED
+          else -> NuxiePreviewMode.AUTOMATIC
+        }
+        if (input.has("previewOverlayEnabled") && !input.isNull("previewOverlayEnabled")) {
+          previewOverlayEnabled = input.getBoolean("previewOverlayEnabled")
+        }
+        input.nullableString("previewUrlScheme")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+          previewUrlScheme = it
+        }
         purchaseHandlingMode = if (input.optString("purchaseHandlingMode") == "observer") PurchaseHandlingMode.APP_MANAGED else PurchaseHandlingMode.NUXIE_MANAGED
         purchaseDelegate = if (input.optBoolean("externalBilling")) purchases else null
       }
@@ -180,16 +198,18 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
       queuedIdentifiedId = if (Nuxie.isIdentified) Nuxie.distinctId.trim().takeIf { it.isNotEmpty() } else null
       configurationKey = key
       snapshotJob = scope.launch { Nuxie.features.snapshot.collect { send("features", it.toWire()) } }
+      previewJob = scope.launch { Nuxie.previewSessionState.collect { send("previewSessionState", it.toWire()) } }
       JSONObject(mapOf("session" to attached, "contract" to BRIDGE_CONTRACT, "nativeVersion" to Nuxie.version,
         "isIdentified" to Nuxie.isIdentified, "distinctId" to Nuxie.distinctId,
-        "snapshot" to Nuxie.features.snapshot.value.toWire())).toString()
+        "snapshot" to Nuxie.features.snapshot.value.toWire(),
+        "previewState" to Nuxie.previewSessionState.value.toWire())).toString()
     } catch (error: Exception) {
-      if (!Nuxie.isSetup) { owner.clear(); session = null; if (Nuxie.listener === listener) Nuxie.listener = null }
+      if (!Nuxie.isSetup) { snapshotJob?.cancel(); previewJob?.cancel(); owner.clear(); session = null; if (Nuxie.listener === listener) Nuxie.listener = null }
       throw error
     }
   }
   override fun shutdown(session: String, promise: Promise) = run(promise, session) {
-    snapshotJob?.cancel(); purchases.cancelPending("shutdown"); cachedWebSessions.clear(); handledIntentKey = null; identityTransitionEpoch += 1L; queuedIdentifiedId = null
+    snapshotJob?.cancel(); previewJob?.cancel(); purchases.cancelPending("shutdown"); cachedWebSessions.clear(); handledIntentKey = null; identityTransitionEpoch += 1L; queuedIdentifiedId = null
     Nuxie.shutdownAndAwait()
     if (Nuxie.listener === listener) Nuxie.listener = null
     this.session = null; owner.clear(); configurationKey = null; null
@@ -231,6 +251,9 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
     val param = JSONObject(options).nullableString("claimQueryParameter")
     Nuxie.canHandleWebClaimUrl(url, param)
   }
+  override fun canHandlePreviewUrl(url: String, promise: Promise) = run(promise) {
+    Nuxie.canHandlePreviewUrl(url)
+  }
   override fun handleDeepLink(session: String, url: String, options: String, promise: Promise) = run(promise, session) {
     val param = JSONObject(options).nullableString("claimQueryParameter")
     val startEpoch = identityTransitionEpoch
@@ -263,11 +286,26 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
     }
     JSONObject(mapOf("result" to result?.toWire())).toString()
   }
+  override fun startPreviewSession(session: String, token: String, options: String, promise: Promise) = run(promise, session) {
+    val deviceName = JSONObject(options).nullableString("deviceName")?.trim()?.takeIf { it.isNotEmpty() }
+    val started = Nuxie.startPreviewSession(bootstrapToken = token, deviceName = deviceName)
+    JSONObject(started.toWire()).toString()
+  }
+  override fun resetPreviewSession(session: String, options: String, promise: Promise) = run(promise, session) {
+    val input = JSONObject(options)
+    val resetClock = if (input.has("resetClock") && !input.isNull("resetClock")) input.getBoolean("resetClock") else true
+    val updated = Nuxie.resetPreviewSession(resetClock = resetClock)
+    JSONObject(updated.toWire()).toString()
+  }
+  override fun exitPreviewSession(session: String, promise: Promise) = run(promise, session) {
+    Nuxie.exitPreviewSession()
+    null
+  }
   override fun redeemWebClaimUrl(session: String, url: String, options: String, promise: Promise) = run(promise, session) {
     val param = JSONObject(options).nullableString("claimQueryParameter")
     val startEpoch = identityTransitionEpoch
     val result = try {
-      Nuxie.handleDeepLink(url, param)
+      Nuxie.redeemWebClaim(Uri.parse(url), param)
     } catch (error: WebFunnelException) {
       emitWebClaimFailureIfCurrent(session, startEpoch, error)
       throw error
@@ -474,6 +512,57 @@ private fun toJsonCompatible(value: Any?): Any = when (value) {
   is Double -> if (value.isFinite()) value else 0.0
   is Float -> if (value.isFinite()) value.toDouble() else 0.0
   else -> value
+}
+private fun PreviewSession.toWire(): Map<String, Any?> = mapOf(
+  "sessionId" to sessionId,
+  "targetKind" to if (isDraftPreview) "draft" else "production",
+  "draftId" to draftId,
+  "draftName" to draftName,
+  "draftSlug" to draftSlug,
+  "targetReleaseId" to targetReleaseId,
+  "pinMode" to pinMode.wireValue,
+  "buildId" to buildId,
+  "stateGeneration" to stateGeneration,
+  "clockOffsetSecs" to clockOffsetSecs,
+  "expiresAtMs" to expiresAtMillis,
+  "initialExperienceId" to initialExperienceId,
+  "lastPushedExperienceId" to lastPushedExperienceId,
+  "pushSeq" to pushSeq,
+  "deviceName" to deviceName,
+  "namespace" to namespace,
+)
+private fun PreviewSessionState.toWire(): Map<String, Any?> = when (this) {
+  is PreviewSessionState.Inactive -> mapOf("status" to "inactive")
+  is PreviewSessionState.Active -> mapOf(
+    "status" to "active",
+    "session" to session.toWire(),
+  )
+  is PreviewSessionState.Ended -> mapOf(
+    "status" to "ended",
+    "session" to session?.toWire(),
+    "reason" to (rawReason?.takeIf { it.isNotBlank() } ?: reason.wireValue),
+    "message" to reason.humanSummary,
+  )
+}
+private fun NuxieDeepLinkResult.toWire(): Map<String, Any?> = when (this) {
+  is NuxieDeepLinkResult.Preview -> mapOf(
+    "kind" to "preview",
+    "session" to session.toWire(),
+  )
+  is NuxieDeepLinkResult.WebClaim -> mapOf(
+    "kind" to "webClaim",
+    "webClaim" to result.toWire(),
+  )
+}
+private fun PreviewSessionException.toWireCode(): String = when (this) {
+  is PreviewSessionException.PreviewDisabledInBuild -> "previewDisabledInBuild"
+  is PreviewSessionException.UserCancelled -> "previewUserCancelled"
+  is PreviewSessionException.OverrideDisabled -> "previewOverrideDisabled"
+  is PreviewSessionException.DraftBuildRequired -> "draftBuildRequired"
+  is PreviewSessionException.Ended -> "previewSessionEnded"
+  is PreviewSessionException.InvalidBootstrapToken -> "invalidBootstrapToken"
+  is PreviewSessionException.NotActive -> "previewSessionNotActive"
+  is PreviewSessionException.NetworkError -> "networkError"
 }
 private fun WebClaimRedemptionResult.toWire(): Map<String, Any?> = mapOf(
   "status" to status,

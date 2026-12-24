@@ -2,15 +2,15 @@
   "schemaVersion": 2,
   "wrapper": "react-native",
   "version": "0.14.0",
-  "contract": 3,
+  "contract": 4,
   "ios": {
     "repository": "https://github.com/nuxieai/nuxie-ios.git",
-    "revision": "12540acde66275422ecb6579f76e158bf3fa1143",
+    "revision": "7fb3daa29153404c6d829687b651e077f8ce211d",
     "version": "0.14.0"
   },
   "android": {
     "repository": "https://github.com/nuxieai/nuxie-android.git",
-    "revision": "820f6f6f3c6879dcaff7d1753b6d79324a79ec87",
+    "revision": "e046436fb07466d002f494279a7d7974d708b48e",
     "version": "0.14.0"
   }
 }

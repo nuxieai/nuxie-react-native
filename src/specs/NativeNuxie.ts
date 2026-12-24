@@ -12,8 +12,12 @@ export interface Spec extends TurboModule {
   dismiss(session: string): Promise<void>;
   navigate(session: string, url: string): Promise<boolean>;
   canHandleWebClaimUrl(url: string, options: string): Promise<boolean>;
+  canHandlePreviewUrl(url: string): Promise<boolean>;
   handleDeepLink(session: string, url: string, options: string): Promise<string>;
   handleIntent(session: string, options: string): Promise<string>;
+  startPreviewSession(session: string, token: string, options: string): Promise<string>;
+  resetPreviewSession(session: string, options: string): Promise<string>;
+  exitPreviewSession(session: string): Promise<void>;
   redeemWebClaimUrl(session: string, url: string, options: string): Promise<string>;
   redeemWebClaimToken(session: string, token: string): Promise<string>;
   prepareWebSession(session: string, request: string): Promise<string>;

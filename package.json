@@ -12,6 +12,7 @@
       "default": "./dist/index.js"
     },
     "./plugin": "./app.plugin.cjs",
+    "./preview-plugin": "./preview.plugin.cjs",
     "./package.json": "./package.json"
   },
   "files": [
@@ -22,6 +23,7 @@
     "NuxieReactNative.podspec",
     "react-native.config.cjs",
     "app.plugin.cjs",
+    "preview.plugin.cjs",
     "NATIVE-PINS.json"
   ],
   "scripts": {

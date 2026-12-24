@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { createClient } from '../src/client';
 import { WebFunnelError } from '../src/errors';
-import { config, deferred, empty, fixture, meter } from './native-fixture';
+import { config, deferred, empty, fixture, meter, samplePreviewSession } from './native-fixture';
 
 function harness() { const native = fixture(); return { native, client: createClient(async () => ({ module: native.module, platform: 'ios' })) }; }
 const premiumMeter = meter('premium');
@@ -16,18 +16,29 @@ describe('client lifecycle', () => {
     const status = client.getStatus();
     expect(status.state).toBe('configured');
     if (status.state === 'configured') {
-      expect(status.versions).toEqual({ wrapper: '0.14.0', native: '0.14.0', contract: 3 });
+      expect(status.versions).toEqual({ wrapper: '0.14.0', native: '0.14.0', contract: 4 });
     }
     await expect(client.configure({ ...config, environment: 'development' })).rejects.toMatchObject({ code: 'alreadyConfigured' });
   });
-  test('forwards experiencesEnabled, redactSensitiveData, and testStoreEnabled configuration options', async () => {
+  test('forwards experiencesEnabled, redactSensitiveData, testStoreEnabled, and preview configuration options', async () => {
     const { native, client } = harness();
-    await client.configure({ ...config, experiencesEnabled: false, redactSensitiveData: false, testStoreEnabled: true });
+    await client.configure({
+      ...config,
+      experiencesEnabled: false,
+      redactSensitiveData: false,
+      testStoreEnabled: true,
+      previewMode: 'enabled',
+      previewOverlayEnabled: false,
+      previewUrlScheme: 'stillwater',
+    });
     const configured = JSON.parse(String(native.calls[0]?.args[0]));
     expect(configured.experiencesEnabled).toBe(false);
     expect(configured.redactSensitiveData).toBe(false);
     expect(configured.testStoreEnabled).toBe(true);
-    expect(configured.contract).toBe(3);
+    expect(configured.previewMode).toBe('enabled');
+    expect(configured.previewOverlayEnabled).toBe(false);
+    expect(configured.previewUrlScheme).toBe('stillwater');
+    expect(configured.contract).toBe(4);
   });
   test('subscribes before native startup, fences initial snapshot behind newer event', async () => {
     const { native, client } = harness(), configure = native.module.configure;
@@ -212,9 +223,12 @@ describe('Web Funnel and Web Surface Session APIs', () => {
     expect(noClaim).toBeNull();
 
     const redeemed = await client.handleDeepLink('https://demo.nuxie.app/r/tok_abc');
-    expect(redeemed?.status).toBe('redeemed');
-    expect(redeemed?.isWebSessionReturn).toBe(false);
-    expect(redeemed?.webContext?.quizAnswers).toEqual({ goal: 'focus', streak: 7, pro: true });
+    expect(redeemed?.kind).toBe('webClaim');
+    if (redeemed?.kind === 'webClaim') {
+      expect(redeemed.webClaim.status).toBe('redeemed');
+      expect(redeemed.webClaim.isWebSessionReturn).toBe(false);
+      expect(redeemed.webClaim.webContext?.quizAnswers).toEqual({ goal: 'focus', streak: 7, pro: true });
+    }
     expect(Object.isFrozen(redeemed)).toBe(true);
 
     expect(await client.handleIntent({ claimQueryParameter: 'claim' })).toBeNull();
@@ -519,5 +533,100 @@ describe('client.diagnose()', () => {
     const withErr = await client.diagnose();
     expect(withErr.lastError?.message).toBe('listener boom');
     expect(withErr.hints.some(h => h.includes('listener boom'))).toBe(true);
+  });
+});
+
+describe('Host-App Preview Session APIs', () => {
+  test('canHandlePreviewUrl works before configure and rejects empty or non-preview URLs', async () => {
+    const { native, client } = harness();
+    expect(await client.canHandlePreviewUrl('stillwater://nuxie-preview?token=bs_abc123')).toBe(true);
+    expect(await client.canHandlePreviewUrl('https://acme.nuxie.app/nuxie-preview/plat_1#token=bs_abc123')).toBe(true);
+    expect(await client.canHandlePreviewUrl('https://acme.nuxie.app/home')).toBe(false);
+    expect(await client.canHandlePreviewUrl('   ')).toBe(false);
+    expect(native.calls.filter(c => c.method === 'canHandlePreviewUrl')).toHaveLength(3);
+  });
+
+  test('handleDeepLink, startPreviewSession, resetPreviewSession, exitPreviewSession, and native events synchronize preview state', async () => {
+    const { native, client } = harness();
+    await client.configure(config);
+    expect(client.getPreviewSessionState()).toEqual({ status: 'inactive' });
+
+    const observed: Array<string> = [];
+    const off = client.onPreviewSessionStateChanged(state => {
+      observed.push(
+        state.status === 'active'
+          ? `active:${state.session.namespace}`
+          : state.status === 'ended'
+            ? `ended:${state.reason}`
+            : 'inactive',
+      );
+    });
+
+    const deepLinkResult = await client.handleDeepLink('https://acme.nuxie.app/nuxie-preview/plat_1#token=bs_123');
+    expect(deepLinkResult?.kind).toBe('preview');
+    expect(client.getPreviewSessionState().status).toBe('active');
+    expect(Object.isFrozen(client.getPreviewSessionState())).toBe(true);
+
+    // Identical native state event does not double-notify listeners
+    native.emit('previewSessionState', { status: 'active', session: samplePreviewSession() });
+    expect(observed).toEqual(['active:ps:ps_123_g1']);
+
+    const resetSession = await client.resetPreviewSession(false);
+    expect(resetSession.stateGeneration).toBe(2);
+    expect(resetSession.clockOffsetSecs).toBe(86_400);
+    expect(JSON.parse(String(native.calls.at(-1)?.args[1]))).toEqual({ resetClock: false });
+
+    const started = await client.startPreviewSession('bs_manual_token', { deviceName: 'QA Pixel' });
+    expect(started.deviceName).toBe('QA Pixel');
+    expect(JSON.parse(String(native.calls.at(-1)?.args[2]))).toEqual({ deviceName: 'QA Pixel' });
+
+    native.emit('previewSessionState', {
+      status: 'ended',
+      session: started,
+      reason: 'draft_published',
+      message: 'The previewed Draft has been published.',
+    });
+    const endedState = client.getPreviewSessionState();
+    expect(endedState.status).toBe('ended');
+    if (endedState.status === 'ended') {
+      expect(endedState.reason).toBe('draft_published');
+      expect(endedState.message).toContain('published');
+    }
+
+    await client.exitPreviewSession();
+    expect(client.getPreviewSessionState()).toEqual({ status: 'inactive' });
+    expect(observed).toEqual([
+      'active:ps:ps_123_g1',
+      'active:ps:ps_123_g2',
+      'active:ps:ps_123_g1',
+      'ended:draft_published',
+      'inactive',
+    ]);
+
+    off();
+    await client.shutdown();
+    expect(client.getPreviewSessionState()).toEqual({ status: 'inactive' });
+  });
+
+  test('validates preview inputs and rejects invalid arguments before calling native', async () => {
+    const { native, client } = harness();
+    await expect(client.configure({ ...config, previewMode: 'bogus' as 'automatic' })).rejects.toMatchObject({ code: 'invalidArgument' });
+    await expect(client.configure({ ...config, previewUrlScheme: '   ' })).rejects.toMatchObject({ code: 'invalidArgument' });
+    await client.configure(config);
+    await expect(client.startPreviewSession('   ')).rejects.toMatchObject({ code: 'invalidArgument' });
+    await expect(client.resetPreviewSession('yes' as unknown as boolean)).rejects.toMatchObject({ code: 'invalidArgument' });
+    expect(native.calls.filter(c => c.method === 'startPreviewSession' || c.method === 'resetPreviewSession')).toHaveLength(0);
+  });
+
+  test('fences initial preview state behind newer native event emitted during configure', async () => {
+    const { native, client } = harness();
+    const configure = native.module.configure;
+    native.module.configure = async input => {
+      const response = await configure(input);
+      native.emit('previewSessionState', { status: 'active', session: samplePreviewSession() });
+      return response;
+    };
+    await client.configure(config);
+    expect(client.getPreviewSessionState().status).toBe('active');
   });
 });

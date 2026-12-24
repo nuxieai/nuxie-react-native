@@ -10,6 +10,8 @@ import type {
   NuxieConfiguration,
   NuxieDiagnostics,
   NuxieStatus,
+  PreviewSession,
+  PreviewSessionState,
   PurchaseController,
   Unsubscribe,
   WebClaimRedemptionResult,
@@ -18,9 +20,10 @@ import type {
 } from './types';
 import * as wire from './wire';
 
-const BRIDGE_CONTRACT = 3;
+const BRIDGE_CONTRACT = 4;
 const WRAPPER_VERSION = '0.14.0';
 const EMPTY = wire.frozen<FeatureSnapshot>({ state: 'unknown', all: {}, revision: '0', identityGeneration: '0' });
+const INACTIVE_PREVIEW = wire.frozen<PreviewSessionState>({ status: 'inactive' });
 const UNCONFIGURED = Object.freeze({ state: 'unconfigured' } as const);
 
 /** Internal factory: applications receive one process singleton or inject their own public client. */
@@ -28,6 +31,8 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
   let binding: NativeBinding | undefined;
   let status: NuxieStatus = UNCONFIGURED;
   let features = EMPTY;
+  let previewState: PreviewSessionState = INACTIVE_PREVIEW;
+  let previewEventSeenDuringConfigure = false;
   let session: string | undefined;
   let configurationKey: string | undefined;
   let controller: PurchaseController | undefined;
@@ -42,6 +47,8 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
   let minClaimGeneration: bigint | null = null;
   let lastError: NuxieError | null = null;
   const statuses = new Set<() => void>(), snapshots = new Set<() => void>();
+  const previewSubscribers = new Set<() => void>();
+  const previewListeners = new Set<(value: PreviewSessionState) => void>();
   const featureChanges = new Set<(value: FeatureChange) => void>(), actions = new Set<(value: AppAction) => void>();
   const webClaims = new Set<(value: WebClaimRedemptionResult) => void>();
   const webClaimFailures = new Set<(value: WebFunnelError) => void>();
@@ -57,6 +64,12 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
   }
   function subscribe<T>(listeners: Set<T>, listener: T): Unsubscribe { listeners.add(listener); return () => { listeners.delete(listener); }; }
   function setStatus(value: NuxieStatus) { status = Object.freeze(value); notify(statuses, undefined); }
+  function publishPreview(next: PreviewSessionState) {
+    if (samePreviewState(previewState, next)) return;
+    previewState = next;
+    notify(previewSubscribers, undefined);
+    notify(previewListeners, next);
+  }
   function publish(next: FeatureSnapshot) {
     const sameIdentity = next.identityGeneration === features.identityGeneration;
     if (sameIdentity && BigInt(next.revision) < BigInt(features.revision)) return;
@@ -115,6 +128,10 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
       if (event.session !== expectedSession || session !== expectedSession) return;
       switch (event.name) {
         case 'features': publish(wire.snapshot(event.payload)); break;
+        case 'previewSessionState':
+          previewEventSeenDuringConfigure = true;
+          publishPreview(wire.previewSessionState(event.payload));
+          break;
         case 'featureChange': notify(featureChanges, wire.featureChange(event.payload)); break;
         case 'appAction': notify(actions, wire.action(event.payload)); break;
         case 'webClaimRedeemed': {
@@ -168,6 +185,7 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
             binding = await load();
             session = `rn-${Date.now()}-${current}-${Math.random().toString(36).slice(2)}`;
             const attachedSession = session;
+            previewEventSeenDuringConfigure = false;
             detach = binding.module.onEvent(raw => receive(raw, attachedSession)).remove;
             const { apiKeys, ...options } = normalized;
             const response = wire.parse(await binding.module.configure(wire.json({ ...options, contract: BRIDGE_CONTRACT, session,
@@ -178,12 +196,16 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
             knownIdentifiedId = response.isIdentified === true && typeof response.distinctId === 'string' ? response.distinctId.trim() : null;
             lastError = null;
             publish(wire.snapshot(response.snapshot));
+            if (!previewEventSeenDuringConfigure) {
+              publishPreview(response.previewState === undefined ? INACTIVE_PREVIEW : wire.previewSessionState(response.previewState));
+            }
             setStatus({ state: 'configured', versions: Object.freeze({ wrapper: WRAPPER_VERSION, native: wire.string(response.nativeVersion), contract: BRIDGE_CONTRACT }) });
           } catch (error) {
             detach?.(); detach = undefined;
             session = undefined; configurationKey = undefined; controller = undefined;
             knownIdentifiedId = null; minClaimGeneration = null;
             features = EMPTY; notify(snapshots, undefined);
+            publishPreview(INACTIVE_PREVIEW);
             const failure = asError(error);
             lastError = failure;
             setStatus({ state: 'failed', error: failure });
@@ -267,20 +289,96 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
         return wire.bool(await resolved.module.canHandleWebClaimUrl(url, payload));
       } catch (error) { throw asError(error); }
     },
+    async canHandlePreviewUrl(url) {
+      if (typeof url !== 'string') throw new NuxieError('invalidArgument', 'url must be a string');
+      if (!url.trim()) return false;
+      try {
+        const resolved = binding ?? await load();
+        return wire.bool(await resolved.module.canHandlePreviewUrl(url));
+      } catch (error) { throw asError(error); }
+    },
     async handleDeepLink(url, options) {
       wire.text(url, 'url');
       const payload = wire.webClaimLinkOptions(options);
-      return invoke(async c => {
-        const parsed = wire.parse(await c.module.handleDeepLink(c.session, url, payload));
-        return wire.nullable(parsed.result, wire.webClaimRedemption);
-      }, true);
+      const context = requireSession();
+      try {
+        const raw = await context.module.handleDeepLink(context.session, url, payload);
+        if (context.epoch !== epoch || context.session !== session) {
+          throw new NuxieError('staleOperation', 'The SDK session changed while this operation was pending');
+        }
+        const parsed = wire.parse(raw);
+        const result = wire.nullable(parsed.result, wire.deepLinkResult);
+        if (result?.kind === 'webClaim' && context.identityEpoch !== identityEpoch) {
+          throw new NuxieError('staleOperation', 'The SDK session or customer changed while this operation was pending');
+        }
+        if (result?.kind === 'preview') {
+          publishPreview(wire.frozen({ status: 'active', session: result.session }));
+        }
+        return result;
+      } catch (error) {
+        if (context.epoch !== epoch || context.session !== session) {
+          throw new NuxieError('staleOperation', 'The SDK session changed while this operation was pending');
+        }
+        const normalized = asError(error);
+        if (normalized.name === 'WebFunnelError' && context.identityEpoch !== identityEpoch) {
+          throw new NuxieError('staleOperation', 'The SDK session or customer changed while this operation was pending');
+        }
+        throw normalized;
+      }
     },
     async handleIntent(options) {
       const payload = wire.webClaimLinkOptions(options);
-      return invoke(async c => {
-        const parsed = wire.parse(await c.module.handleIntent(c.session, payload));
-        return wire.nullable(parsed.result, wire.webClaimRedemption);
-      }, true);
+      const context = requireSession();
+      try {
+        const raw = await context.module.handleIntent(context.session, payload);
+        if (context.epoch !== epoch || context.session !== session) {
+          throw new NuxieError('staleOperation', 'The SDK session changed while this operation was pending');
+        }
+        const parsed = wire.parse(raw);
+        const result = wire.nullable(parsed.result, wire.deepLinkResult);
+        if (result?.kind === 'webClaim' && context.identityEpoch !== identityEpoch) {
+          throw new NuxieError('staleOperation', 'The SDK session or customer changed while this operation was pending');
+        }
+        if (result?.kind === 'preview') {
+          publishPreview(wire.frozen({ status: 'active', session: result.session }));
+        }
+        return result;
+      } catch (error) {
+        if (context.epoch !== epoch || context.session !== session) {
+          throw new NuxieError('staleOperation', 'The SDK session changed while this operation was pending');
+        }
+        const normalized = asError(error);
+        if (normalized.name === 'WebFunnelError' && context.identityEpoch !== identityEpoch) {
+          throw new NuxieError('staleOperation', 'The SDK session or customer changed while this operation was pending');
+        }
+        throw normalized;
+      }
+    },
+    getPreviewSessionState: () => previewState,
+    subscribePreviewSessionState: listener => subscribe(previewSubscribers, listener),
+    onPreviewSessionStateChanged: listener => subscribe(previewListeners, listener),
+    async startPreviewSession(token, options) {
+      wire.text(token, 'token');
+      const payload = wire.startPreviewSessionOptions(options);
+      const nextSession = await invoke(async c =>
+        wire.previewSession(wire.parse(await c.module.startPreviewSession(c.session, token, payload))),
+      );
+      publishPreview(wire.frozen({ status: 'active', session: nextSession }));
+      return nextSession;
+    },
+    async resetPreviewSession(resetClock = true) {
+      if (typeof resetClock !== 'boolean') {
+        throw new NuxieError('invalidArgument', 'resetClock must be a boolean');
+      }
+      const nextSession = await invoke(async c =>
+        wire.previewSession(wire.parse(await c.module.resetPreviewSession(c.session, wire.json({ resetClock })))),
+      );
+      publishPreview(wire.frozen({ status: 'active', session: nextSession }));
+      return nextSession;
+    },
+    async exitPreviewSession() {
+      await invoke(c => c.module.exitPreviewSession(c.session));
+      publishPreview(INACTIVE_PREVIEW);
     },
     async redeemWebClaimUrl(url, options) {
       wire.text(url, 'url');
@@ -408,7 +506,7 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
           ++epoch; ++identityEpoch;
           knownIdentifiedId = null; pendingTransitions.length = 0; minClaimGeneration = null; lastError = null;
           detach?.(); detach = undefined; session = undefined; controller = undefined; configurationKey = undefined;
-          commerceRequests.clear(); features = EMPTY; notify(snapshots, undefined); setStatus(UNCONFIGURED);
+          commerceRequests.clear(); features = EMPTY; notify(snapshots, undefined); publishPreview(INACTIVE_PREVIEW); setStatus(UNCONFIGURED);
         } catch (error) { throw asError(error); }
         finally { stopping = undefined; }
       })();
@@ -421,6 +519,36 @@ function sameAccess(a: FeatureAccess, b: FeatureAccess) {
   return a.featureId === b.featureId && a.allowed === b.allowed && a.isMetered === b.isMetered &&
     a.unlimited === b.unlimited && a.balance === b.balance && a.endsAtMs === b.endsAtMs && a.staleAtMs === b.staleAtMs;
 }
+function samePreviewSession(a: PreviewSession | null, b: PreviewSession | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.sessionId === b.sessionId &&
+    a.targetKind === b.targetKind &&
+    a.draftId === b.draftId &&
+    a.draftName === b.draftName &&
+    a.draftSlug === b.draftSlug &&
+    a.targetReleaseId === b.targetReleaseId &&
+    a.pinMode === b.pinMode &&
+    a.buildId === b.buildId &&
+    a.stateGeneration === b.stateGeneration &&
+    a.clockOffsetSecs === b.clockOffsetSecs &&
+    a.expiresAtMs === b.expiresAtMs &&
+    a.initialExperienceId === b.initialExperienceId &&
+    a.lastPushedExperienceId === b.lastPushedExperienceId &&
+    a.pushSeq === b.pushSeq &&
+    a.deviceName === b.deviceName &&
+    a.namespace === b.namespace;
+}
+function samePreviewState(a: PreviewSessionState, b: PreviewSessionState): boolean {
+  if (a === b) return true;
+  if (a.status !== b.status) return false;
+  if (a.status === 'inactive' && b.status === 'inactive') return true;
+  if (a.status === 'active' && b.status === 'active') return samePreviewSession(a.session, b.session);
+  if (a.status === 'ended' && b.status === 'ended') {
+    return a.reason === b.reason && a.message === b.message && samePreviewSession(a.session, b.session);
+  }
+  return false;
+}
 function normalize(config: NuxieConfiguration) {
   const environment = config.environment ?? 'production', logLevel = config.logLevel ?? 'warning';
   if (!['production', 'development'].includes(environment) || !['verbose', 'debug', 'info', 'warning', 'error', 'none'].includes(logLevel)) throw new NuxieError('invalidArgument', 'Invalid environment or log level');
@@ -430,10 +558,20 @@ function normalize(config: NuxieConfiguration) {
   const experiencesEnabled = config.experiencesEnabled ?? true;
   const redactSensitiveData = config.redactSensitiveData ?? true;
   const testStoreEnabled = config.testStoreEnabled ?? false;
-  if (typeof experiencesEnabled !== 'boolean' || typeof redactSensitiveData !== 'boolean' || typeof testStoreEnabled !== 'boolean') {
+  const previewOverlayEnabled = config.previewOverlayEnabled ?? true;
+  if (typeof experiencesEnabled !== 'boolean' || typeof redactSensitiveData !== 'boolean' ||
+    typeof testStoreEnabled !== 'boolean' || typeof previewOverlayEnabled !== 'boolean') {
     throw new NuxieError('invalidArgument', 'Boolean configuration options must be booleans');
   }
+  const previewMode = config.previewMode ?? 'automatic';
+  if (!['automatic', 'enabled', 'disabled'].includes(previewMode)) {
+    throw new NuxieError('invalidArgument', 'Invalid preview mode');
+  }
+  const previewUrlScheme = config.previewUrlScheme === undefined
+    ? undefined
+    : wire.text(config.previewUrlScheme, 'previewUrlScheme').trim();
   return { apiKeys: { ios: wire.text(config.apiKeys.ios, 'iOS API key'), android: wire.text(config.apiKeys.android, 'Android API key') },
     environment, logLevel, experiencesEnabled, redactSensitiveData, testStoreEnabled,
+    previewMode, previewOverlayEnabled, ...(previewUrlScheme !== undefined ? { previewUrlScheme } : {}),
     purchaseHandlingMode: config.billing?.mode === 'native' ? config.billing.handling ?? 'full' : 'full', externalBilling: config.billing?.mode === 'external' };
 }

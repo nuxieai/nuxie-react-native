@@ -45,13 +45,22 @@ const configured = plugin(config, {
 assert.equal(configured.scheme, 'nuxieapp');
 assert.deepEqual(configured.ios.associatedDomains, ['applinks:links.example.com']);
 assert.equal(configured.android.intentFilters[0].autoVerify, true);
+const previewPlugin = createRequire(import.meta.url)('../preview.plugin.cjs');
+assert.equal(plugin.withNuxiePreview, previewPlugin);
+const previewConfigured = previewPlugin(config, {
+  scheme: 'nuxieapp',
+  previewSubdomain: 'acme',
+});
+assert.equal(previewConfigured.scheme, 'nuxieapp');
+assert.deepEqual(previewConfigured.ios.associatedDomains, ['applinks:acme.nuxie.app']);
+assert.equal(previewConfigured.android.intentFilters.length, 2);
 const packed = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: root, encoding: 'utf8' }))[0];
 const names = new Set(packed.files.map(file => file.path));
-for (const path of [artifact, 'NATIVE-PINS.json', 'NuxieReactNative.podspec', 'react-native.config.cjs', 'src/specs/NativeNuxie.ts', 'src/specs/NuxViewNativeComponent.ts', 'dist/index.js', 'dist/index.d.ts']) assert(names.has(path), `Missing packed file: ${path}`);
+for (const path of [artifact, 'NATIVE-PINS.json', 'NuxieReactNative.podspec', 'react-native.config.cjs', 'app.plugin.cjs', 'preview.plugin.cjs', 'src/specs/NativeNuxie.ts', 'src/specs/NuxViewNativeComponent.ts', 'dist/index.js', 'dist/index.d.ts']) assert(names.has(path), `Missing packed file: ${path}`);
 assert(!names.has('expo-module.config.json'));
 assert(![...names].some(path => path.startsWith('examples/') || path.startsWith('.native/')));
 for (const file of readdirSync(new URL('dist/', root))) if (file.endsWith('.js')) assert(names.has(`dist/${file}`));
 const api = await import('../dist/index.js');
 assert.equal(api.nuxie.getStatus().state, 'unconfigured');
-assert.deepEqual(Object.keys(api).sort(), ['Nux', 'NuxCallResult', 'NuxSource', 'NuxStoreConfig', 'NuxStoreError', 'NuxTrustPolicy', 'NuxValue', 'NuxView', 'NuxieError', 'NuxieProvider', 'WebFunnelError', 'createRevenueCatPurchaseController', 'createSuperwallPurchaseController', 'nuxie', 'useFeature', 'useFeatures', 'useNuxie', 'useNuxieAppAction', 'useNuxieFeatureChange', 'useNuxieStatus', 'useNuxieWebClaim', 'useNuxieWebClaimFailed'].sort());
+assert.deepEqual(Object.keys(api).sort(), ['Nux', 'NuxCallResult', 'NuxSource', 'NuxStoreConfig', 'NuxStoreError', 'NuxTrustPolicy', 'NuxValue', 'NuxView', 'NuxieError', 'NuxieProvider', 'WebFunnelError', 'createRevenueCatPurchaseController', 'createSuperwallPurchaseController', 'nuxie', 'useFeature', 'useFeatures', 'useNuxie', 'useNuxieAppAction', 'useNuxieFeatureChange', 'useNuxiePreviewSession', 'useNuxieStatus', 'useNuxieWebClaim', 'useNuxieWebClaimFailed', 'usePreviewSession'].sort());
 console.log(`Package exports, server import, plugin, native digest/16 KiB alignment and ${packed.files.length} packed files verified.`);

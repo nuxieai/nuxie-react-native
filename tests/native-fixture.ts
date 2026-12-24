@@ -1,6 +1,26 @@
 import type { Spec } from '../src/specs/NativeNuxie';
-import type { FeatureAccess, FeatureSnapshot } from '../src/types';
+import type { FeatureAccess, FeatureSnapshot, PreviewSession, PreviewSessionState } from '../src/types';
 export const empty = { state: 'unknown', all: {}, identityGeneration: '0', revision: '0' } as const;
+export const inactivePreview: PreviewSessionState = { status: 'inactive' };
+export const samplePreviewSession = (overrides: Partial<PreviewSession> = {}): PreviewSession => ({
+  sessionId: 'ps_123',
+  targetKind: 'draft',
+  draftId: 'draft_1',
+  draftName: 'Onboarding Refresh',
+  draftSlug: 'onboarding-refresh',
+  targetReleaseId: null,
+  pinMode: 'follow_head',
+  buildId: 'build_1',
+  stateGeneration: 1,
+  clockOffsetSecs: 0,
+  expiresAtMs: 1_800_003_600_000,
+  initialExperienceId: 'exp_welcome',
+  lastPushedExperienceId: null,
+  pushSeq: 0,
+  deviceName: 'iPhone 16 Pro',
+  namespace: 'ps:ps_123_g1',
+  ...overrides,
+});
 export const meter = (featureId = 'exports'): FeatureAccess => ({
   featureId,
   allowed: true,
@@ -18,7 +38,7 @@ export function fixture() {
   const module: Spec = {
     configure: async input => {
       record('configure', input); session = JSON.parse(input).session;
-      return JSON.stringify({ contract: 3, session, nativeVersion: '0.14.0', snapshot: empty });
+      return JSON.stringify({ contract: 4, session, nativeVersion: '0.14.0', snapshot: empty, previewState: inactivePreview });
     },
     shutdown: async (...args) => record('shutdown', ...args),
     identify: async (...args) => record('identify', ...args),
@@ -36,36 +56,58 @@ export function fixture() {
       const val = parsed.searchParams.get(param) ?? parsed.searchParams.get('nuxie_claim') ?? parsed.searchParams.get('deep_link_sub1');
       return typeof val === 'string' && /^[A-Za-z0-9_-]{16,256}$/.test(val);
     },
+    canHandlePreviewUrl: async url => {
+      record('canHandlePreviewUrl', url);
+      try {
+        const parsed = new URL(url);
+        const hashParams = new URLSearchParams(parsed.hash.startsWith('#') ? parsed.hash.slice(1) : '');
+        const token = hashParams.get('token') ?? parsed.searchParams.get('token') ?? parsed.searchParams.get('nuxie_preview_token');
+        return Boolean(token && (parsed.host === 'nuxie-preview' || parsed.pathname.startsWith('/nuxie-preview') || parsed.searchParams.has('nuxie_preview_token')));
+      } catch {
+        return false;
+      }
+    },
     handleDeepLink: async (attachedSession, url, options) => {
       record('handleDeepLink', attachedSession, url, options);
+      if (url.includes('nuxie-preview') || url.includes('nuxie_preview_token=')) {
+        return JSON.stringify({
+          result: {
+            kind: 'preview',
+            session: samplePreviewSession(),
+          },
+        });
+      }
       if (!url.includes('/r/')) return JSON.stringify({ result: null });
       return JSON.stringify({
         result: {
-          status: 'redeemed',
-          outcome: 'folded_web_person',
-          kind: 'web_claim',
-          isWebSessionReturn: false,
-          personId: 'person_1',
-          verifiedEmail: 'alice@example.com',
-          stripeCustomerId: 'cus_123',
-          entitlements: { pro: true },
-          features: { pro: { active: true, unlimited: true, balance: null, endsAtMs: 1_800_000_000_000 } },
-          customerProperties: { goal: 'focus' },
-          webContext: {
-            experienceId: 'exp_web_1',
-            productId: 'prod_yearly',
-            returnScreen: 'welcome',
-            quizAnswers: { goal: 'focus', streak: 7, pro: true },
-            attribution: { utm_source: 'meta' },
-            values: { plan: 'yearly' },
+          kind: 'webClaim',
+          webClaim: {
+            status: 'redeemed',
+            outcome: 'folded_web_person',
+            kind: 'web_claim',
+            isWebSessionReturn: false,
+            personId: 'person_1',
+            verifiedEmail: 'alice@example.com',
+            stripeCustomerId: 'cus_123',
+            entitlements: { pro: true },
+            features: { pro: { active: true, unlimited: true, balance: null, endsAtMs: 1_800_000_000_000 } },
+            customerProperties: { goal: 'focus' },
+            webContext: {
+              experienceId: 'exp_web_1',
+              productId: 'prod_yearly',
+              returnScreen: 'welcome',
+              quizAnswers: { goal: 'focus', streak: 7, pro: true },
+              attribution: { utm_source: 'meta' },
+              values: { plan: 'yearly' },
+            },
+            authoredExperienceId: null,
+            returnRoute: null,
+            returnParams: null,
+            returnMode: null,
+            persistedState: null,
+            sessionId: null,
+            cancelled: false,
           },
-          authoredExperienceId: null,
-          returnRoute: null,
-          returnParams: null,
-          returnMode: null,
-          persistedState: null,
-          sessionId: null,
-          cancelled: false,
         },
       });
     },
@@ -73,6 +115,21 @@ export function fixture() {
       record('handleIntent', attachedSession, options);
       return JSON.stringify({ result: null });
     },
+    startPreviewSession: async (attachedSession, token, options) => {
+      record('startPreviewSession', attachedSession, token, options);
+      const parsedOptions = JSON.parse(options) as { deviceName?: string };
+      return JSON.stringify(samplePreviewSession({ deviceName: parsedOptions.deviceName ?? 'iPhone 16 Pro' }));
+    },
+    resetPreviewSession: async (attachedSession, options) => {
+      record('resetPreviewSession', attachedSession, options);
+      const parsedOptions = JSON.parse(options) as { resetClock?: boolean };
+      return JSON.stringify(samplePreviewSession({
+        stateGeneration: 2,
+        clockOffsetSecs: parsedOptions.resetClock === false ? 86_400 : 0,
+        namespace: 'ps:ps_123_g2',
+      }));
+    },
+    exitPreviewSession: async (...args) => record('exitPreviewSession', ...args),
     redeemWebClaimUrl: async (attachedSession, url, options) => {
       record('redeemWebClaimUrl', attachedSession, url, options);
       const parsedOptions = JSON.parse(options) as { claimQueryParameter?: string };

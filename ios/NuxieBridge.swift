@@ -6,7 +6,7 @@ import Combine
 import Nuxie
 #endif
 
-private let bridgeContract = 3
+private let bridgeContract = 4
 
 @objc(NuxieBridge)
 public final class NuxieBridge: NSObject {
@@ -24,6 +24,7 @@ public final class NuxieBridge: NSObject {
   private var standaloneEmitterToken: UUID?
   private var session: String?
   private var snapshotSubscription: AnyCancellable?
+  private var previewSubscription: AnyCancellable?
   private var cachedWebSessions: [String: WebSession] = [:]
   private var cachedWebSessionOrder: [String] = []
   private static weak var owner: NuxieBridge?
@@ -40,6 +41,7 @@ public final class NuxieBridge: NSObject {
         self.standaloneEmitterToken = nil
       }
       self.snapshotSubscription?.cancel()
+      self.previewSubscription?.cancel()
       self.purchases.cancelPending()
       self.clearWebSessionCache()
       self.session = nil
@@ -151,7 +153,7 @@ public final class NuxieBridge: NSObject {
           }
           return
         }
-        if method != "configure" && method != "canHandleWebClaimUrl" {
+        if method != "configure" && method != "canHandleWebClaimUrl" && method != "canHandlePreviewUrl" {
           guard Self.owner === self, let session = self.session, arguments["session"] as? String == session else {
             throw failure("sessionExpired", "Configure Nuxie in this JavaScript runtime before calling its API")
           }
@@ -174,6 +176,7 @@ public final class NuxieBridge: NSObject {
           self.session = session
           self.purchases.cancelPending()
           self.snapshotSubscription?.cancel()
+          self.previewSubscription?.cancel()
           self.clearWebSessionCache()
           let config = NuxieConfiguration(apiKey: apiKey)
           config.environment = input["environment"] as? String == "development" ? .development : .production
@@ -194,6 +197,14 @@ public final class NuxieBridge: NSObject {
           if let testStoreEnabled = try optionalBool(input["testStoreEnabled"]) {
             config.testStoreEnabled = testStoreEnabled
           }
+          switch input["previewMode"] as? String {
+          case "enabled": config.previewMode = .enabled
+          case "disabled": config.previewMode = .disabled
+          default: config.previewMode = .automatic
+          }
+          if let previewOverlayEnabled = try optionalBool(input["previewOverlayEnabled"]) {
+            config.showPreviewOverlay = previewOverlayEnabled
+          }
           config.purchaseHandlingMode = input["purchaseHandlingMode"] as? String == "observer" ? .observer : .full
           config.purchaseDelegate = (try optionalBool(input["externalBilling"]) ?? false) ? self.purchases : nil
 #if DEBUG
@@ -209,11 +220,17 @@ public final class NuxieBridge: NSObject {
             guard let self else { return }
             self.send("features", self.snapshot(value))
           }
+          self.previewSubscription = sdk.preview.$state.sink { [weak self] value in
+            guard let self else { return }
+            self.send("previewSessionState", previewSessionStateDictionary(value))
+          }
           resolve(try encode(["contract": bridgeContract, "session": session, "nativeVersion": sdk.version,
             "isIdentified": sdk.isIdentified, "distinctId": sdk.getDistinctId(),
-            "snapshot": self.snapshot(sdk.features.snapshot)]))
+            "snapshot": self.snapshot(sdk.features.snapshot),
+            "previewState": previewSessionStateDictionary(sdk.preview.state)]))
         case "shutdown":
           self.snapshotSubscription?.cancel()
+          self.previewSubscription?.cancel()
           self.purchases.cancelPending()
           self.clearWebSessionCache()
           await sdk.shutdown()
@@ -259,6 +276,14 @@ public final class NuxieBridge: NSObject {
           let options = try object(arguments["options"])
           let param = try optionalString(options["claimQueryParameter"])
           resolve(sdk.canHandleWebClaimURL(url, claimQueryParameter: param))
+        case "canHandlePreviewUrl":
+          guard let rawUrl = arguments["url"] as? String,
+                !rawUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                let url = URL(string: rawUrl) else {
+            resolve(false)
+            return
+          }
+          resolve(sdk.canHandlePreviewURL(url))
         case "handleDeepLink":
           let rawUrl = try required(arguments, "url")
           let options = try object(arguments["options"])
@@ -268,10 +293,24 @@ public final class NuxieBridge: NSObject {
             return
           }
           let result = try await sdk.handleDeepLink(url, claimQueryParameter: param)
-          resolve(try encode(["result": nuxieNullable(result.map(webClaimRedemptionDictionary))]))
+          resolve(try encode(["result": nuxieNullable(result.map(deepLinkResultDictionary))]))
         case "handleIntent":
           _ = try object(arguments["options"])
           resolve(try encode(["result": NSNull()]))
+        case "startPreviewSession":
+          let token = try required(arguments, "token")
+          let options = try object(arguments["options"])
+          let deviceName = try optionalString(options["deviceName"])
+          let info = try await sdk.startPreviewSession(token: token, deviceName: deviceName)
+          resolve(try encode(previewSessionDictionary(info)))
+        case "resetPreviewSession":
+          let options = try object(arguments["options"])
+          let resetClock = try optionalBool(options["resetClock"]) ?? true
+          let info = try await sdk.resetPreviewSession(resetClock: resetClock)
+          resolve(try encode(previewSessionDictionary(info)))
+        case "exitPreviewSession":
+          await sdk.exitPreviewSession()
+          resolve(nil)
         case "redeemWebClaimUrl":
           let rawUrl = try required(arguments, "url")
           let options = try object(arguments["options"])
@@ -360,9 +399,20 @@ public final class NuxieBridge: NSObject {
         }
       } catch {
         if method == "configure", !NuxieSDK.shared.isSetup {
-          self.snapshotSubscription?.cancel(); self.purchases.cancelPending()
+          self.snapshotSubscription?.cancel(); self.previewSubscription?.cancel(); self.purchases.cancelPending()
           self.session = nil
           if Self.owner === self { Self.owner = nil; NuxieSDK.shared.delegate = nil }
+        }
+        if let previewError = error as? PreviewSessionError {
+          let code = previewSessionErrorCode(previewError)
+          let message = previewError.errorDescription ?? "Preview session operation failed"
+          let nsError = NSError(
+            domain: "ai.nuxie.preview",
+            code: 1,
+            userInfo: ["code": code, NSLocalizedDescriptionKey: message]
+          )
+          reject(code, message, nsError)
+          return
         }
         if let webError = error as? WebFunnelError {
           var userInfo: [String: Any] = [

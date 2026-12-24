@@ -149,6 +149,76 @@ func webSessionStatusDictionary(_ status: WebSessionStatus) -> [String: Any] {
   ]
 }
 
+func previewSessionDictionary(_ info: PreviewSessionInfo) -> [String: Any] {
+  [
+    "sessionId": info.sessionId,
+    "targetKind": info.targetKind.rawValue,
+    "draftId": nuxieNullable(info.draftId),
+    "draftName": nuxieNullable(info.draftName),
+    "draftSlug": nuxieNullable(info.draftSlug),
+    "targetReleaseId": nuxieNullable(info.targetReleaseId),
+    "pinMode": info.pinMode.rawValue,
+    "buildId": nuxieNullable(info.buildId),
+    "stateGeneration": info.stateGeneration,
+    "clockOffsetSecs": info.clockOffsetSecs,
+    "expiresAtMs": Int64((info.expiresAt.timeIntervalSince1970 * 1_000).rounded()),
+    "initialExperienceId": nuxieNullable(info.initialExperienceId),
+    "lastPushedExperienceId": nuxieNullable(info.lastPushedExperienceId),
+    "pushSeq": info.pushSeq,
+    "deviceName": nuxieNullable(info.deviceName),
+    "namespace": info.namespace,
+  ]
+}
+
+func previewSessionStateDictionary(_ state: PreviewSessionState) -> [String: Any] {
+  switch state {
+  case .inactive:
+    return ["status": "inactive"]
+  case .active(let info):
+    return [
+      "status": "active",
+      "session": previewSessionDictionary(info),
+    ]
+  case .ended(let info, let reason):
+    return [
+      "status": "ended",
+      "session": nuxieNullable(info.map(previewSessionDictionary)),
+      "reason": reason.rawValue,
+      "message": reason.displayMessage,
+    ]
+  }
+}
+
+func deepLinkResultDictionary(_ result: NuxieDeepLinkResult) -> [String: Any] {
+  switch result {
+  case .previewSession(let info):
+    return [
+      "kind": "preview",
+      "session": previewSessionDictionary(info),
+    ]
+  case .webClaim(let claim):
+    return [
+      "kind": "webClaim",
+      "webClaim": webClaimRedemptionDictionary(claim),
+    ]
+  }
+}
+
+func previewSessionErrorCode(_ error: PreviewSessionError) -> String {
+  switch error {
+  case .notConfigured: return "notConfigured"
+  case .previewDisabledInBuild: return "previewDisabledInBuild"
+  case .userCancelled: return "previewUserCancelled"
+  case .invalidPreviewURL: return "invalidPreviewUrl"
+  case .invalidBootstrapToken: return "invalidBootstrapToken"
+  case .overrideDisabled: return "previewOverrideDisabled"
+  case .draftBuildRequired: return "draftBuildRequired"
+  case .sessionRequired: return "previewSessionNotActive"
+  case .sessionEnded: return "previewSessionEnded"
+  case .networkError: return "networkError"
+  }
+}
+
 private func webJSONValue(_ value: WebJSONValue) -> Any {
   switch value {
   case .null: return NSNull()
