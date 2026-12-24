@@ -16,7 +16,7 @@ describe('client lifecycle', () => {
     const status = client.getStatus();
     expect(status.state).toBe('configured');
     if (status.state === 'configured') {
-      expect(status.versions).toEqual({ wrapper: '0.14.0', native: '0.14.0', contract: 4 });
+      expect(status.versions).toEqual({ wrapper: '0.15.0', native: '0.15.0', contract: 4 });
     }
     await expect(client.configure({ ...config, environment: 'development' })).rejects.toMatchObject({ code: 'alreadyConfigured' });
   });
@@ -475,7 +475,7 @@ describe('client.diagnose()', () => {
     const { native, client } = harness();
 
     const before = await client.diagnose();
-    expect(before.sdkVersion).toBe('0.14.0');
+    expect(before.sdkVersion).toBe('0.15.0');
     expect(before.configured).toBe(false);
     expect(before.status).toBe('unconfigured');
     expect(before.distinctId).toBeNull();
@@ -505,7 +505,7 @@ describe('client.diagnose()', () => {
     const anonDiag = await client.diagnose();
     expect(anonDiag.configured).toBe(true);
     expect(anonDiag.status).toBe('configured');
-    expect(anonDiag.nativeVersion).toBe('0.14.0');
+    expect(anonDiag.nativeVersion).toBe('0.15.0');
     expect(anonDiag.distinctId).toBe('anon-123');
     expect(anonDiag.isIdentified).toBe(false);
     expect(anonDiag.featureCount).toBe(0);
@@ -797,7 +797,7 @@ describe('Host-App Preview Session APIs', () => {
       return JSON.stringify({
         contract: 4,
         session: attached,
-        nativeVersion: '0.14.0',
+        nativeVersion: '0.15.0',
         isIdentified: true,
         distinctId: 'stale_prod_user',
         snapshot: { state: 'ready', identityGeneration: '4', revision: '9', all: { premium: premiumMeter } },
