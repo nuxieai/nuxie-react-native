@@ -216,6 +216,7 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
           state.toWire() + mapOf(
             "isIdentified" to Nuxie.isIdentified,
             "distinctId" to Nuxie.distinctId,
+            "identityGeneration" to Nuxie.features.snapshot.value.identityGeneration.toString(),
           ),
         )
         if (runtimeChanged && replaySnapshotOnTransition && state !is PreviewSessionState.Ended) {
