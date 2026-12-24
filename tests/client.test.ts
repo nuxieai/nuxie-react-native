@@ -809,4 +809,91 @@ describe('Host-App Preview Session APIs', () => {
     expect(client.getFeatures().all).toEqual({ a: aMeter });
     expect(client.getFeatures().identityGeneration).toBe('1');
   });
+
+  test('initializes identity from initial inactive preview event and reconciles promise-first identity hints during account switch', async () => {
+    const { native, client } = harness();
+    native.module.configure = async input => {
+      const attached = JSON.parse(input).session as string;
+      native.emit('previewSessionState', {
+        status: 'inactive',
+        isIdentified: true,
+        distinctId: 'returning_user_a',
+      }, attached);
+      return JSON.stringify({
+        contract: 4,
+        session: attached,
+        nativeVersion: '0.14.0',
+        isIdentified: true,
+        distinctId: 'returning_user_a',
+        snapshot: { state: 'ready', identityGeneration: '2', revision: '1', all: { premium: premiumMeter } },
+        previewState: { status: 'inactive' },
+      });
+    };
+    await client.configure(config);
+    expect(client.getFeatures().all).toEqual({ premium: premiumMeter });
+
+    // Switching from returning_user_a -> user_b fences stale generation 2 claim callbacks.
+    const claims: unknown[] = [];
+    client.onWebClaimRedeemed(v => claims.push(v));
+    await client.identify('user_b');
+    native.emit('webClaimRedeemed', {
+      status: 'redeemed',
+      outcome: 'same_person',
+      kind: 'web_claim',
+      isWebSessionReturn: false,
+      personId: 'p_old',
+      verifiedEmail: null,
+      stripeCustomerId: null,
+      entitlements: {},
+      features: {},
+      customerProperties: {},
+      webContext: null,
+      authoredExperienceId: null,
+      returnRoute: null,
+      returnParams: null,
+      returnMode: null,
+      persistedState: null,
+      sessionId: null,
+      cancelled: false,
+      identityGeneration: '2',
+    });
+    expect(claims).toHaveLength(0);
+
+    // Promise-first exit followed immediately by identify('user_c') while native inactive event arrives with 'user_b':
+    await client.startPreviewSession('bs_1');
+    await client.exitPreviewSession();
+    native.snapshot({ state: 'ready', identityGeneration: '3', revision: '1', all: {} });
+    const idGate = deferred<void>();
+    native.module.identify = () => idGate.promise;
+    const switchPromise = client.identify('user_c');
+    native.emit('previewSessionState', {
+      status: 'inactive',
+      isIdentified: true,
+      distinctId: 'user_b',
+    });
+    idGate.resolve(undefined);
+    await switchPromise;
+    native.emit('webClaimRedeemed', {
+      status: 'redeemed',
+      outcome: 'same_person',
+      kind: 'web_claim',
+      isWebSessionReturn: false,
+      personId: 'p_old_b',
+      verifiedEmail: null,
+      stripeCustomerId: null,
+      entitlements: {},
+      features: {},
+      customerProperties: {},
+      webContext: null,
+      authoredExperienceId: null,
+      returnRoute: null,
+      returnParams: null,
+      returnMode: null,
+      persistedState: null,
+      sessionId: null,
+      cancelled: false,
+      identityGeneration: '3',
+    });
+    expect(claims).toHaveLength(0);
+  });
 });

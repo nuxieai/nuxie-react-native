@@ -25,6 +25,7 @@ public final class NuxieBridge: NSObject {
   private var session: String?
   private var snapshotSubscription: AnyCancellable?
   private var previewSubscription: AnyCancellable?
+  private var inactiveRefreshTask: Task<Void, Never>?
   private var cachedWebSessions: [String: WebSession] = [:]
   private var cachedWebSessionOrder: [String] = []
   private static weak var owner: NuxieBridge?
@@ -42,6 +43,8 @@ public final class NuxieBridge: NSObject {
       }
       self.snapshotSubscription?.cancel()
       self.previewSubscription?.cancel()
+      self.inactiveRefreshTask?.cancel()
+      self.inactiveRefreshTask = nil
       self.purchases.cancelPending()
       self.clearWebSessionCache()
       self.session = nil
@@ -177,6 +180,8 @@ public final class NuxieBridge: NSObject {
           self.purchases.cancelPending()
           self.snapshotSubscription?.cancel()
           self.previewSubscription?.cancel()
+          self.inactiveRefreshTask?.cancel()
+          self.inactiveRefreshTask = nil
           self.clearWebSessionCache()
           let config = NuxieConfiguration(apiKey: apiKey)
           config.environment = input["environment"] as? String == "development" ? .development : .production
@@ -216,11 +221,20 @@ public final class NuxieBridge: NSObject {
           if sdk.isSetup { sdk.setPurchaseDelegate(config.purchaseDelegate) }
           else { try sdk.setup(with: config) }
           Self.configurationKey = key
+          let emitSnapshot: (FeatureInfo.Snapshot) -> Void = { [weak self] value in
+            guard let self, self.session == session else { return }
+            self.send("features", self.snapshot(value))
+          }
           var lastPreviewRuntimeKey: String?
+          var endedAtSnapshotRevision: UInt64?
           self.previewSubscription = sdk.preview.$state.sink { [weak self] value in
-            guard let self else { return }
+            guard let self, self.session == session else { return }
+            self.inactiveRefreshTask?.cancel()
+            self.inactiveRefreshTask = nil
+            let previousKey = lastPreviewRuntimeKey
             let nextRuntimeKey = previewRuntimeTransitionKey(value)
-            if let previousKey = lastPreviewRuntimeKey, previousKey != nextRuntimeKey {
+            let runtimeChanged = previousKey != nil && previousKey != nextRuntimeKey
+            if runtimeChanged {
               self.clearWebSessionCache()
             }
             lastPreviewRuntimeKey = nextRuntimeKey
@@ -228,11 +242,45 @@ public final class NuxieBridge: NSObject {
             payload["isIdentified"] = sdk.isIdentified
             payload["distinctId"] = sdk.getDistinctId()
             self.send("previewSessionState", payload)
+            switch value {
+            case .ended:
+              endedAtSnapshotRevision = sdk.features.snapshot.revision
+            case .active:
+              endedAtSnapshotRevision = nil
+            case .inactive:
+              let priorEndedRevision = endedAtSnapshotRevision
+              endedAtSnapshotRevision = nil
+              guard runtimeChanged else { break }
+              let currentSnapshot = sdk.features.snapshot
+              if let priorEndedRevision, currentSnapshot.revision > priorEndedRevision {
+                emitSnapshot(currentSnapshot)
+              } else {
+                let baselineRevision = currentSnapshot.revision
+                self.inactiveRefreshTask = Task { @MainActor [weak self] in
+                  guard let self, !Task.isCancelled, self.session == session else { return }
+                  guard case .inactive = sdk.preview.state else { return }
+                  guard let refreshed = try? await sdk.refreshFeatures() else { return }
+                  guard !Task.isCancelled, self.session == session else { return }
+                  guard case .inactive = sdk.preview.state else { return }
+                  let latest = sdk.features.snapshot
+                  if latest.revision == baselineRevision {
+                    emitSnapshot(
+                      FeatureInfo.Snapshot(
+                        all: refreshed,
+                        state: .ready,
+                        identityGeneration: latest.identityGeneration,
+                        revision: latest.revision
+                      )
+                    )
+                  }
+                }
+              }
+            }
           }
           self.snapshotSubscription = sdk.features.$snapshot.sink { [weak self] value in
-            guard let self else { return }
+            guard let self, self.session == session else { return }
             if case .ended = sdk.preview.state { return }
-            self.send("features", self.snapshot(value))
+            emitSnapshot(value)
           }
           resolve(try encode(["contract": bridgeContract, "session": session, "nativeVersion": sdk.version,
             "isIdentified": sdk.isIdentified, "distinctId": sdk.getDistinctId(),
@@ -241,6 +289,8 @@ public final class NuxieBridge: NSObject {
         case "shutdown":
           self.snapshotSubscription?.cancel()
           self.previewSubscription?.cancel()
+          self.inactiveRefreshTask?.cancel()
+          self.inactiveRefreshTask = nil
           self.purchases.cancelPending()
           self.clearWebSessionCache()
           await sdk.shutdown()
@@ -409,7 +459,9 @@ public final class NuxieBridge: NSObject {
         }
       } catch {
         if method == "configure", !NuxieSDK.shared.isSetup {
-          self.snapshotSubscription?.cancel(); self.previewSubscription?.cancel(); self.purchases.cancelPending()
+          self.snapshotSubscription?.cancel(); self.previewSubscription?.cancel()
+          self.inactiveRefreshTask?.cancel(); self.inactiveRefreshTask = nil
+          self.purchases.cancelPending()
           self.session = nil
           if Self.owner === self { Self.owner = nil; NuxieSDK.shared.delegate = nil }
         }
