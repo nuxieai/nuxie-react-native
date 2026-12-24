@@ -26,6 +26,8 @@ public final class NuxieBridge: NSObject {
   private var snapshotSubscription: AnyCancellable?
   private var previewSubscription: AnyCancellable?
   private var inactiveRefreshTask: Task<Void, Never>?
+  private var lastInactiveSnapshot: FeatureInfo.Snapshot?
+  private var exitStartedAtRevision: UInt64?
   private var cachedWebSessions: [String: WebSession] = [:]
   private var cachedWebSessionOrder: [String] = []
   private static weak var owner: NuxieBridge?
@@ -45,6 +47,8 @@ public final class NuxieBridge: NSObject {
       self.previewSubscription?.cancel()
       self.inactiveRefreshTask?.cancel()
       self.inactiveRefreshTask = nil
+      self.lastInactiveSnapshot = nil
+      self.exitStartedAtRevision = nil
       self.purchases.cancelPending()
       self.clearWebSessionCache()
       self.session = nil
@@ -182,6 +186,8 @@ public final class NuxieBridge: NSObject {
           self.previewSubscription?.cancel()
           self.inactiveRefreshTask?.cancel()
           self.inactiveRefreshTask = nil
+          self.lastInactiveSnapshot = nil
+          self.exitStartedAtRevision = nil
           self.clearWebSessionCache()
           let config = NuxieConfiguration(apiKey: apiKey)
           config.environment = input["environment"] as? String == "development" ? .development : .production
@@ -221,6 +227,9 @@ public final class NuxieBridge: NSObject {
           if sdk.isSetup { sdk.setPurchaseDelegate(config.purchaseDelegate) }
           else { try sdk.setup(with: config) }
           Self.configurationKey = key
+          if case .inactive = sdk.preview.state, sdk.features.snapshot.state != .unknown {
+            self.lastInactiveSnapshot = sdk.features.snapshot
+          }
           let emitSnapshot: (FeatureInfo.Snapshot) -> Void = { [weak self] value in
             guard let self, self.session == session else { return }
             self.send("features", self.snapshot(value))
@@ -238,41 +247,96 @@ public final class NuxieBridge: NSObject {
               self.clearWebSessionCache()
             }
             lastPreviewRuntimeKey = nextRuntimeKey
-            var payload = previewSessionStateDictionary(value)
-            payload["isIdentified"] = sdk.isIdentified
-            payload["distinctId"] = sdk.getDistinctId()
-            self.send("previewSessionState", payload)
+            var restoredInactiveSnapshot: FeatureInfo.Snapshot?
+            var needsInactiveFallback = false
             switch value {
             case .ended:
               endedAtSnapshotRevision = sdk.features.snapshot.revision
+              self.exitStartedAtRevision = nil
             case .active:
               endedAtSnapshotRevision = nil
+              self.exitStartedAtRevision = nil
             case .inactive:
               let priorEndedRevision = endedAtSnapshotRevision
               endedAtSnapshotRevision = nil
-              guard runtimeChanged else { break }
-              let currentSnapshot = sdk.features.snapshot
-              if let priorEndedRevision, currentSnapshot.revision > priorEndedRevision {
-                emitSnapshot(currentSnapshot)
-              } else {
-                let baselineRevision = currentSnapshot.revision
-                self.inactiveRefreshTask = Task { @MainActor [weak self] in
-                  guard let self, !Task.isCancelled, self.session == session else { return }
-                  guard case .inactive = sdk.preview.state else { return }
-                  guard let refreshed = try? await sdk.refreshFeatures() else { return }
+              let priorExitRevision = self.exitStartedAtRevision
+              self.exitStartedAtRevision = nil
+              if runtimeChanged {
+                let currentSnapshot = sdk.features.snapshot
+                let guaranteedFreshProduction =
+                  (priorEndedRevision != nil && currentSnapshot.revision > priorEndedRevision!) ||
+                  (priorExitRevision != nil && currentSnapshot.revision > priorExitRevision!)
+                if guaranteedFreshProduction {
+                  self.lastInactiveSnapshot = currentSnapshot.state == .unknown ? nil : currentSnapshot
+                  restoredInactiveSnapshot = currentSnapshot
+                } else if let savedProduction = self.lastInactiveSnapshot {
+                  restoredInactiveSnapshot = FeatureInfo.Snapshot(
+                    all: savedProduction.all,
+                    state: savedProduction.state,
+                    identityGeneration: savedProduction.identityGeneration,
+                    revision: currentSnapshot.revision
+                  )
+                } else {
+                  needsInactiveFallback = true
+                }
+              }
+            }
+            var payload = previewSessionStateDictionary(value)
+            payload["isIdentified"] = sdk.isIdentified
+            payload["distinctId"] = sdk.getDistinctId()
+            payload["identityGeneration"] = String((restoredInactiveSnapshot ?? sdk.features.snapshot).identityGeneration)
+            self.send("previewSessionState", payload)
+            if let restoredInactiveSnapshot {
+              emitSnapshot(restoredInactiveSnapshot)
+            } else if needsInactiveFallback {
+              let baselineRevision = sdk.features.snapshot.revision
+              self.inactiveRefreshTask = Task { @MainActor [weak self] in
+                guard let self, !Task.isCancelled, self.session == session else { return }
+                guard case .inactive = sdk.preview.state else { return }
+                if let refreshed = try? await sdk.refreshFeatures() {
                   guard !Task.isCancelled, self.session == session else { return }
                   guard case .inactive = sdk.preview.state else { return }
                   let latest = sdk.features.snapshot
                   if latest.revision == baselineRevision {
-                    emitSnapshot(
-                      FeatureInfo.Snapshot(
-                        all: refreshed,
-                        state: .ready,
-                        identityGeneration: latest.identityGeneration,
-                        revision: latest.revision
-                      )
+                    let restored = FeatureInfo.Snapshot(
+                      all: refreshed,
+                      state: .ready,
+                      identityGeneration: latest.identityGeneration,
+                      revision: latest.revision
                     )
+                    self.lastInactiveSnapshot = restored
+                    emitSnapshot(restored)
                   }
+                  return
+                }
+                guard !Task.isCancelled, self.session == session else { return }
+                guard case .inactive = sdk.preview.state else { return }
+                let latest = sdk.features.snapshot
+                guard latest.revision == baselineRevision, latest.state == .ready else { return }
+                if latest.all.isEmpty {
+                  self.lastInactiveSnapshot = latest
+                  emitSnapshot(latest)
+                  return
+                }
+                var verified: [String: FeatureAccess] = [:]
+                for key in latest.all.keys {
+                  guard let access = try? await sdk.hasFeature(key, requiredBalance: 1, refresh: false) else {
+                    return
+                  }
+                  guard !Task.isCancelled, self.session == session else { return }
+                  guard case .inactive = sdk.preview.state else { return }
+                  verified[key] = access
+                }
+                let postVerify = sdk.features.snapshot
+                if postVerify.revision == baselineRevision {
+                  let restored = FeatureInfo.Snapshot(
+                    all: verified,
+                    state: .ready,
+                    identityGeneration: postVerify.identityGeneration,
+                    revision: postVerify.revision
+                  )
+                  self.lastInactiveSnapshot = restored
+                  emitSnapshot(restored)
                 }
               }
             }
@@ -280,6 +344,9 @@ public final class NuxieBridge: NSObject {
           self.snapshotSubscription = sdk.features.$snapshot.sink { [weak self] value in
             guard let self, self.session == session else { return }
             if case .ended = sdk.preview.state { return }
+            if case .inactive = sdk.preview.state {
+              self.lastInactiveSnapshot = value.state == .unknown ? nil : value
+            }
             emitSnapshot(value)
           }
           resolve(try encode(["contract": bridgeContract, "session": session, "nativeVersion": sdk.version,
@@ -291,6 +358,8 @@ public final class NuxieBridge: NSObject {
           self.previewSubscription?.cancel()
           self.inactiveRefreshTask?.cancel()
           self.inactiveRefreshTask = nil
+          self.lastInactiveSnapshot = nil
+          self.exitStartedAtRevision = nil
           self.purchases.cancelPending()
           self.clearWebSessionCache()
           await sdk.shutdown()
@@ -309,6 +378,9 @@ public final class NuxieBridge: NSObject {
           resolve(nil)
         case "reset":
           self.clearWebSessionCache()
+          if case .inactive = sdk.preview.state {
+            self.lastInactiveSnapshot = nil
+          }
           await sdk.reset()
           resolve(nil)
         case "getIdentity":
@@ -369,6 +441,8 @@ public final class NuxieBridge: NSObject {
           let info = try await sdk.resetPreviewSession(resetClock: resetClock)
           resolve(try encode(previewSessionDictionary(info)))
         case "exitPreviewSession":
+          self.exitStartedAtRevision = sdk.features.snapshot.revision
+          defer { self.exitStartedAtRevision = nil }
           await sdk.exitPreviewSession()
           resolve(nil)
         case "redeemWebClaimUrl":

@@ -47,7 +47,13 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
   let runtimeEpoch = 0;
   let identityEpoch = 0;
   let knownIdentifiedId: string | null = null;
-  const pendingTransitions: Array<{ targetId: string | null; runtimeEpoch: number; personChanged: boolean }> = [];
+  const pendingTransitions: Array<{
+    targetId: string | null;
+    runtimeEpoch: number;
+    personChanged: boolean;
+    startGen: bigint;
+    awaitingPreSwitchGen: boolean;
+  }> = [];
   let minClaimGeneration: bigint | null = null;
   let lastError: NuxieError | null = null;
   const statuses = new Set<() => void>(), snapshots = new Set<() => void>();
@@ -71,33 +77,41 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
   function hasActiveIdentityTransition(): boolean {
     return pendingTransitions.some(entry => entry.runtimeEpoch === runtimeEpoch);
   }
-  function normalizeIdentityHint(identityHint: { isIdentified: boolean; distinctId: string | null }): string | null {
+  type PreviewIdentityHint = { isIdentified: boolean; distinctId: string | null; identityGeneration?: string };
+  function normalizeIdentityHint(identityHint: PreviewIdentityHint): string | null {
     return identityHint.isIdentified && identityHint.distinctId
       ? identityHint.distinctId.trim() || null
       : null;
   }
-  function applyIdentityHint(identityHint: { isIdentified: boolean; distinctId: string | null }) {
+  function applyIdentityHint(identityHint: PreviewIdentityHint) {
     knownIdentifiedId = normalizeIdentityHint(identityHint);
     previewIdentityConfirmed = true;
   }
   function publishPreview(
     next: PreviewSessionState,
-    identityHint?: { isIdentified: boolean; distinctId: string | null },
+    identityHint?: PreviewIdentityHint,
   ) {
     const previous = previewState;
     if (samePreviewState(previous, next)) {
-      if (identityHint) {
+      if (identityHint && !previewIdentityConfirmed) {
         const preMutationId = normalizeIdentityHint(identityHint);
+        const preMutationGen = identityHint.identityGeneration !== undefined ? BigInt(identityHint.identityGeneration) : null;
+        previewIdentityConfirmed = true;
         if (!hasActiveIdentityTransition()) {
-          applyIdentityHint(identityHint);
-        } else if (!previewIdentityConfirmed) {
-          // A promise-first preview transition left knownIdentifiedId unresolved while an
-          // immediate identify() started; reconcile personChanged against the authoritative identity.
-          previewIdentityConfirmed = true;
-          if (preMutationId !== null) {
-            const firstPending = pendingTransitions.find(entry => entry.runtimeEpoch === runtimeEpoch);
-            if (firstPending && firstPending.targetId !== preMutationId) {
+          knownIdentifiedId = preMutationId;
+        } else {
+          // A promise-first preview transition left identity and generation unresolved while an
+          // immediate identify()/reset() started; reconcile both against the authoritative event.
+          const firstPending = pendingTransitions.find(entry => entry.runtimeEpoch === runtimeEpoch);
+          if (firstPending) {
+            if (preMutationId !== null && firstPending.targetId !== preMutationId) {
               firstPending.personChanged = true;
+            }
+            if (preMutationGen !== null) {
+              if (preMutationGen > firstPending.startGen) {
+                firstPending.startGen = preMutationGen;
+              }
+              firstPending.awaitingPreSwitchGen = false;
             }
           }
         }
@@ -134,6 +148,16 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
     if (sameIdentity && next.revision === features.revision && next.state === features.state &&
       Object.keys(all).length === Object.keys(features.all).length && Object.entries(all).every(([k, v]) => v === features.all[k])) return;
     features = wire.frozen({ ...next, all });
+    const firstPending = pendingTransitions.find(entry => entry.runtimeEpoch === runtimeEpoch);
+    if (firstPending?.awaitingPreSwitchGen) {
+      if (next.state !== 'unknown') {
+        const snapGen = BigInt(next.identityGeneration);
+        if (snapGen > firstPending.startGen) {
+          firstPending.startGen = snapGen;
+        }
+      }
+      firstPending.awaitingPreSwitchGen = false;
+    }
     if (minClaimGeneration !== null && BigInt(features.identityGeneration) >= minClaimGeneration) {
       minClaimGeneration = null;
     }
@@ -192,6 +216,9 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
             ? {
                 isIdentified: rawPreview.isIdentified,
                 distinctId: typeof rawPreview.distinctId === 'string' ? rawPreview.distinctId : null,
+                ...(typeof rawPreview.identityGeneration === 'string' && /^(0|[1-9]\d*)$/.test(rawPreview.identityGeneration)
+                  ? { identityGeneration: rawPreview.identityGeneration }
+                  : {}),
               }
             : undefined;
           publishPreview(wire.previewSessionState(rawPreview), identityHint);
@@ -313,10 +340,13 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
       }
       const opEpoch = epoch;
       const startGen = BigInt(features.identityGeneration);
+      const awaitingPreSwitchGen = !previewIdentityConfirmed && features.state === 'unknown' && features.identityGeneration === '0';
       const entry = {
         targetId: normalizedId,
         runtimeEpoch: opRuntimeEpoch,
         personChanged: effectiveId !== null && effectiveId !== normalizedId,
+        startGen,
+        awaitingPreSwitchGen,
       };
       pendingTransitions.push(entry);
       ++identityEpoch;
@@ -326,7 +356,7 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
           knownIdentifiedId = normalizedId;
           previewIdentityConfirmed = true;
           if (entry.personChanged) {
-            const needed = startGen + 1n;
+            const needed = entry.startGen + 1n;
             if (BigInt(features.identityGeneration) < needed) {
               minClaimGeneration = minClaimGeneration !== null && minClaimGeneration > needed ? minClaimGeneration : needed;
             }
@@ -341,7 +371,14 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
       const opEpoch = epoch;
       const opRuntimeEpoch = runtimeEpoch;
       const startGen = BigInt(features.identityGeneration);
-      const entry = { targetId: null, runtimeEpoch: opRuntimeEpoch, personChanged: true };
+      const awaitingPreSwitchGen = !previewIdentityConfirmed && features.state === 'unknown' && features.identityGeneration === '0';
+      const entry = {
+        targetId: null,
+        runtimeEpoch: opRuntimeEpoch,
+        personChanged: true,
+        startGen,
+        awaitingPreSwitchGen,
+      };
       pendingTransitions.push(entry);
       ++identityEpoch;
       try {
@@ -349,7 +386,7 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
         if (opEpoch === epoch && opRuntimeEpoch === runtimeEpoch) {
           knownIdentifiedId = null;
           previewIdentityConfirmed = true;
-          const needed = startGen + 1n;
+          const needed = entry.startGen + 1n;
           if (BigInt(features.identityGeneration) < needed) {
             minClaimGeneration = minClaimGeneration !== null && minClaimGeneration > needed ? minClaimGeneration : needed;
           }
