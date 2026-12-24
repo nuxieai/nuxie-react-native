@@ -344,8 +344,8 @@ public final class NuxieBridge: NSObject {
           self.snapshotSubscription = sdk.features.$snapshot.sink { [weak self] value in
             guard let self, self.session == session else { return }
             if case .ended = sdk.preview.state { return }
-            if case .inactive = sdk.preview.state {
-              self.lastInactiveSnapshot = value.state == .unknown ? nil : value
+            if case .inactive = sdk.preview.state, value.state != .unknown {
+              self.lastInactiveSnapshot = value
             }
             emitSnapshot(value)
           }
@@ -371,6 +371,9 @@ public final class NuxieBridge: NSObject {
           let normalizedCustomerId = customerId.trimmingCharacters(in: .whitespacesAndNewlines)
           if !sdk.isIdentified || sdk.getDistinctId() != normalizedCustomerId {
             self.clearWebSessionCache()
+            if case .inactive = sdk.preview.state {
+              self.lastInactiveSnapshot = nil
+            }
           }
           let options = try object(arguments["properties"])
           sdk.identify(customerId, userProperties: options["properties"] as? [String: Any],
