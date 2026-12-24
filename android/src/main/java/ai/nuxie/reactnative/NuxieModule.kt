@@ -197,28 +197,42 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
       else Nuxie.setup(context.currentActivity ?: context, config)
       queuedIdentifiedId = if (Nuxie.isIdentified) Nuxie.distinctId.trim().takeIf { it.isNotEmpty() } else null
       configurationKey = key
+      var lastPreviewRuntimeKey: String? = null
+      var lastEmittedPreviewState: PreviewSessionState? = null
+      fun emitPreviewIfChanged(state: PreviewSessionState, replaySnapshotOnTransition: Boolean) {
+        if (session != attached) return
+        if (lastEmittedPreviewState == state) return
+        val nextRuntimeKey = state.runtimeTransitionKey()
+        val runtimeChanged = lastPreviewRuntimeKey != null && lastPreviewRuntimeKey != nextRuntimeKey
+        if (runtimeChanged) {
+          cachedWebSessions.clear()
+          identityTransitionEpoch += 1L
+          queuedIdentifiedId = if (Nuxie.isIdentified) Nuxie.distinctId.trim().takeIf { it.isNotEmpty() } else null
+        }
+        lastPreviewRuntimeKey = nextRuntimeKey
+        lastEmittedPreviewState = state
+        send(
+          "previewSessionState",
+          state.toWire() + mapOf(
+            "isIdentified" to Nuxie.isIdentified,
+            "distinctId" to Nuxie.distinctId,
+          ),
+        )
+        if (runtimeChanged && replaySnapshotOnTransition && state !is PreviewSessionState.Ended) {
+          send("features", Nuxie.features.snapshot.value.toWire())
+        }
+      }
       previewJob = scope.launch {
-        var lastPreviewRuntimeKey: String? = null
         Nuxie.previewSessionState.collect { state ->
-          val nextRuntimeKey = state.runtimeTransitionKey()
-          if (lastPreviewRuntimeKey != null && lastPreviewRuntimeKey != nextRuntimeKey) {
-            cachedWebSessions.clear()
-            identityTransitionEpoch += 1L
-            queuedIdentifiedId = if (Nuxie.isIdentified) Nuxie.distinctId.trim().takeIf { it.isNotEmpty() } else null
-          }
-          lastPreviewRuntimeKey = nextRuntimeKey
-          send(
-            "previewSessionState",
-            state.toWire() + mapOf(
-              "isIdentified" to Nuxie.isIdentified,
-              "distinctId" to Nuxie.distinctId,
-            ),
-          )
+          emitPreviewIfChanged(state, replaySnapshotOnTransition = true)
         }
       }
       snapshotJob = scope.launch {
         Nuxie.features.snapshot.collect { value ->
-          if (Nuxie.previewSessionState.value is PreviewSessionState.Ended) return@collect
+          if (session != attached) return@collect
+          val currentPreview = Nuxie.previewSessionState.value
+          emitPreviewIfChanged(currentPreview, replaySnapshotOnTransition = false)
+          if (currentPreview is PreviewSessionState.Ended) return@collect
           send("features", value.toWire())
         }
       }
