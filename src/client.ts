@@ -33,7 +33,9 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
   let features = EMPTY;
   let previewState: PreviewSessionState = INACTIVE_PREVIEW;
   let previewEventSeenDuringConfigure = false;
+  let featuresEventSeenDuringConfigure = false;
   let previewEventSeq = 0;
+  let previewIdentityConfirmed = true;
   let session: string | undefined;
   let configurationKey: string | undefined;
   let controller: PurchaseController | undefined;
@@ -41,10 +43,10 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
   let stopping: Promise<void> | undefined;
   let detach: Unsubscribe | undefined;
   let epoch = 0;
+  let runtimeEpoch = 0;
   let identityEpoch = 0;
-  let identityTransitions = 0;
   let knownIdentifiedId: string | null = null;
-  const pendingTransitions: Array<{ targetId: string | null }> = [];
+  const pendingTransitions: Array<{ targetId: string | null; runtimeEpoch: number }> = [];
   let minClaimGeneration: bigint | null = null;
   let lastError: NuxieError | null = null;
   const statuses = new Set<() => void>(), snapshots = new Set<() => void>();
@@ -65,18 +67,36 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
   }
   function subscribe<T>(listeners: Set<T>, listener: T): Unsubscribe { listeners.add(listener); return () => { listeners.delete(listener); }; }
   function setStatus(value: NuxieStatus) { status = Object.freeze(value); notify(statuses, undefined); }
+  function hasActiveIdentityTransition(): boolean {
+    return pendingTransitions.some(entry => entry.runtimeEpoch === runtimeEpoch);
+  }
+  function applyIdentityHint(identityHint: { isIdentified: boolean; distinctId: string | null }) {
+    knownIdentifiedId = identityHint.isIdentified && identityHint.distinctId
+      ? identityHint.distinctId.trim() || null
+      : null;
+    previewIdentityConfirmed = true;
+  }
   function publishPreview(
     next: PreviewSessionState,
     identityHint?: { isIdentified: boolean; distinctId: string | null },
   ) {
     const previous = previewState;
-    if (samePreviewState(previous, next)) return;
+    if (samePreviewState(previous, next)) {
+      if (identityHint && !previewIdentityConfirmed && !hasActiveIdentityTransition()) {
+        applyIdentityHint(identityHint);
+      }
+      return;
+    }
     if (isPreviewRuntimeTransition(previous, next)) {
+      ++runtimeEpoch;
       ++identityEpoch;
       minClaimGeneration = null;
-      knownIdentifiedId = identityHint?.isIdentified && identityHint.distinctId
-        ? identityHint.distinctId.trim() || null
-        : null;
+      if (identityHint) {
+        applyIdentityHint(identityHint);
+      } else {
+        knownIdentifiedId = null;
+        previewIdentityConfirmed = false;
+      }
       features = EMPTY;
       notify(snapshots, undefined);
     }
@@ -85,6 +105,7 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
     notify(previewListeners, next);
   }
   function publish(next: FeatureSnapshot) {
+    if (previewState.status === 'ended') return;
     const sameIdentity = next.identityGeneration === features.identityGeneration;
     if (sameIdentity && BigInt(next.revision) < BigInt(features.revision)) return;
     if (BigInt(next.identityGeneration) < BigInt(features.identityGeneration)) return;
@@ -124,7 +145,7 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
     } catch (error) { report(error); }
   }
   function acceptWebClaimEvent(rawPayload: unknown): Record<string, unknown> | null {
-    if (stopping || status.state !== 'configured' || identityTransitions > 0) return null;
+    if (stopping || status.state !== 'configured' || hasActiveIdentityTransition()) return null;
     const payload = wire.object(rawPayload);
     const currentGen = BigInt(features.identityGeneration);
     const floor = minClaimGeneration !== null && minClaimGeneration > currentGen ? minClaimGeneration : currentGen;
@@ -141,7 +162,10 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
       const event = wire.parse(raw);
       if (event.session !== expectedSession || session !== expectedSession) return;
       switch (event.name) {
-        case 'features': publish(wire.snapshot(event.payload)); break;
+        case 'features':
+          featuresEventSeenDuringConfigure = true;
+          publish(wire.snapshot(event.payload));
+          break;
         case 'previewSessionState': {
           previewEventSeenDuringConfigure = true;
           ++previewEventSeq;
@@ -209,25 +233,30 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
             session = `rn-${Date.now()}-${current}-${Math.random().toString(36).slice(2)}`;
             const attachedSession = session;
             previewEventSeenDuringConfigure = false;
+            featuresEventSeenDuringConfigure = false;
             previewEventSeq = 0;
+            previewIdentityConfirmed = true;
             detach = binding.module.onEvent(raw => receive(raw, attachedSession)).remove;
             const { apiKeys, ...options } = normalized;
             const response = wire.parse(await binding.module.configure(wire.json({ ...options, contract: BRIDGE_CONTRACT, session,
               apiKey: apiKeys[binding.platform] })));
             if (current !== epoch) throw new NuxieError('staleOperation', 'Configuration session was replaced');
             if (response.contract !== BRIDGE_CONTRACT || response.session !== session) throw new NuxieError('incompatibleBridge', 'Nuxie JavaScript and native module differ. Rebuild the native app.');
-            minClaimGeneration = null;
-            knownIdentifiedId = response.isIdentified === true && typeof response.distinctId === 'string' ? response.distinctId.trim() : null;
             lastError = null;
             if (!previewEventSeenDuringConfigure) {
+              minClaimGeneration = null;
+              knownIdentifiedId = response.isIdentified === true && typeof response.distinctId === 'string' ? response.distinctId.trim() : null;
+              previewIdentityConfirmed = true;
               const initialPreview = response.previewState === undefined ? INACTIVE_PREVIEW : wire.previewSessionState(response.previewState);
               if (!samePreviewState(previewState, initialPreview)) {
                 previewState = initialPreview;
                 notify(previewSubscribers, undefined);
                 notify(previewListeners, initialPreview);
               }
+              if (!featuresEventSeenDuringConfigure) {
+                publish(wire.snapshot(response.snapshot));
+              }
             }
-            publish(wire.snapshot(response.snapshot));
             setStatus({ state: 'configured', versions: Object.freeze({ wrapper: WRAPPER_VERSION, native: wire.string(response.nativeVersion), contract: BRIDGE_CONTRACT }) });
           } catch (error) {
             detach?.(); detach = undefined;
@@ -252,22 +281,24 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
     async identify(customerId, options = {}) {
       wire.text(customerId, 'customerId'); const properties = wire.json(options);
       const normalizedId = customerId.trim();
-      const effectiveId = pendingTransitions.length > 0 ? pendingTransitions[pendingTransitions.length - 1]!.targetId : knownIdentifiedId;
-      if (pendingTransitions.length === 0 && effectiveId !== null && effectiveId === normalizedId) {
+      const opRuntimeEpoch = runtimeEpoch;
+      const runtimePending = pendingTransitions.filter(t => t.runtimeEpoch === opRuntimeEpoch);
+      const effectiveId = runtimePending.length > 0 ? runtimePending[runtimePending.length - 1]!.targetId : knownIdentifiedId;
+      if (runtimePending.length === 0 && effectiveId !== null && effectiveId === normalizedId) {
         await invoke(c => c.module.identify(c.session, customerId, properties));
         return;
       }
       const opEpoch = epoch;
       const startGen = BigInt(features.identityGeneration);
       const personChanged = effectiveId !== null && effectiveId !== normalizedId;
-      const entry = { targetId: normalizedId };
+      const entry = { targetId: normalizedId, runtimeEpoch: opRuntimeEpoch };
       pendingTransitions.push(entry);
       ++identityEpoch;
-      ++identityTransitions;
       try {
         await invoke(c => c.module.identify(c.session, customerId, properties));
-        if (opEpoch === epoch) {
+        if (opEpoch === epoch && opRuntimeEpoch === runtimeEpoch) {
           knownIdentifiedId = normalizedId;
+          previewIdentityConfirmed = true;
           if (personChanged) {
             const needed = startGen + 1n;
             if (BigInt(features.identityGeneration) < needed) {
@@ -278,20 +309,20 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
       } finally {
         const index = pendingTransitions.indexOf(entry);
         if (index !== -1) pendingTransitions.splice(index, 1);
-        --identityTransitions;
       }
     },
     async reset() {
       const opEpoch = epoch;
+      const opRuntimeEpoch = runtimeEpoch;
       const startGen = BigInt(features.identityGeneration);
-      const entry = { targetId: null };
+      const entry = { targetId: null, runtimeEpoch: opRuntimeEpoch };
       pendingTransitions.push(entry);
       ++identityEpoch;
-      ++identityTransitions;
       try {
         await invoke(c => c.module.reset(c.session));
-        if (opEpoch === epoch) {
+        if (opEpoch === epoch && opRuntimeEpoch === runtimeEpoch) {
           knownIdentifiedId = null;
+          previewIdentityConfirmed = true;
           const needed = startGen + 1n;
           if (BigInt(features.identityGeneration) < needed) {
             minClaimGeneration = minClaimGeneration !== null && minClaimGeneration > needed ? minClaimGeneration : needed;
@@ -300,7 +331,6 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
       } finally {
         const index = pendingTransitions.indexOf(entry);
         if (index !== -1) pendingTransitions.splice(index, 1);
-        --identityTransitions;
       }
     },
     getDistinctId: () => invoke(async c => wire.string(wire.parse(await c.module.getIdentity(c.session)).distinctId), true),
@@ -543,7 +573,7 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
         try {
           if (setup) { try { await setup; } catch { /* Failed setup has no active attachment. */ } }
           if (binding && session) await binding.module.shutdown(session);
-          ++epoch; ++identityEpoch; previewEventSeq = 0;
+          ++epoch; ++runtimeEpoch; ++identityEpoch; previewEventSeq = 0; previewIdentityConfirmed = true;
           knownIdentifiedId = null; pendingTransitions.length = 0; minClaimGeneration = null; lastError = null;
           detach?.(); detach = undefined; session = undefined; controller = undefined; configurationKey = undefined;
           commerceRequests.clear(); features = EMPTY; notify(snapshots, undefined);

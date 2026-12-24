@@ -16,8 +16,9 @@ import { nuxie } from './singleton';
 const Context = createContext<NuxieClient>(nuxie);
 
 const INITIAL_URL_DEDUPE_WINDOW_MS = 2_000;
+const MAX_RECENT_DISPATCHED_URLS = 32;
 const consumedInitialUrls = new WeakMap<NuxieClient, WeakMap<NuxieLinkingAdapter, string>>();
-const recentDispatchedUrls = new WeakMap<NuxieClient, WeakMap<NuxieLinkingAdapter, { url: string; at: number }>>();
+const recentDispatchedUrls = new WeakMap<NuxieClient, WeakMap<NuxieLinkingAdapter, Map<string, number>>>();
 
 function getConsumedInitialUrl(client: NuxieClient, adapter: NuxieLinkingAdapter): string | undefined {
   return consumedInitialUrls.get(client)?.get(adapter);
@@ -32,17 +33,41 @@ function setConsumedInitialUrl(client: NuxieClient, adapter: NuxieLinkingAdapter
   byAdapter.set(adapter, url);
 }
 
-function getRecentDispatchedUrl(client: NuxieClient, adapter: NuxieLinkingAdapter): { url: string; at: number } | undefined {
-  return recentDispatchedUrls.get(client)?.get(adapter);
+function getRecentDispatchedAt(client: NuxieClient, adapter: NuxieLinkingAdapter, url: string, now: number): number | undefined {
+  const byUrl = recentDispatchedUrls.get(client)?.get(adapter);
+  if (!byUrl) return undefined;
+  const timestamp = byUrl.get(url);
+  if (timestamp === undefined) return undefined;
+  if (now - timestamp >= INITIAL_URL_DEDUPE_WINDOW_MS) {
+    byUrl.delete(url);
+    return undefined;
+  }
+  return timestamp;
 }
 
 function setRecentDispatchedUrl(client: NuxieClient, adapter: NuxieLinkingAdapter, url: string, at: number): void {
   let byAdapter = recentDispatchedUrls.get(client);
   if (!byAdapter) {
-    byAdapter = new WeakMap<NuxieLinkingAdapter, { url: string; at: number }>();
+    byAdapter = new WeakMap<NuxieLinkingAdapter, Map<string, number>>();
     recentDispatchedUrls.set(client, byAdapter);
   }
-  byAdapter.set(adapter, { url, at });
+  let byUrl = byAdapter.get(adapter);
+  if (!byUrl) {
+    byUrl = new Map<string, number>();
+    byAdapter.set(adapter, byUrl);
+  }
+  for (const [key, ts] of byUrl) {
+    if (at - ts >= INITIAL_URL_DEDUPE_WINDOW_MS) {
+      byUrl.delete(key);
+    }
+  }
+  byUrl.delete(url);
+  byUrl.set(url, at);
+  while (byUrl.size > MAX_RECENT_DISPATCHED_URLS) {
+    const oldest = byUrl.keys().next().value;
+    if (oldest === undefined) break;
+    byUrl.delete(oldest);
+  }
 }
 
 export interface NuxieProviderProps extends PropsWithChildren {
@@ -124,8 +149,8 @@ export function NuxieProvider({
       if (!trimmed) return;
       if (fromInitial && getConsumedInitialUrl(client, adapter) === trimmed) return;
       const now = Date.now();
-      const recent = getRecentDispatchedUrl(client, adapter);
-      if (recent && recent.url === trimmed && now - recent.at < INITIAL_URL_DEDUPE_WINDOW_MS) {
+      const recentAt = getRecentDispatchedAt(client, adapter, trimmed, now);
+      if (recentAt !== undefined) {
         if (fromInitial) setConsumedInitialUrl(client, adapter, trimmed);
         return;
       }
