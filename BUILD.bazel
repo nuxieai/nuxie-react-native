@@ -8,7 +8,7 @@ js_compile(name = "bundle", srcs = _sources, mode = "bundle")
 js_compile(name = "declarations", srcs = _sources, mode = "declarations")
 js_compile(name = "typecheck", srcs = _sources, mode = "typecheck")
 js_distribution(name = "sdk", bundle = ":bundle", declarations = ":declarations")
-js_test(name = "unit_tests", srcs = _sources + ["app.plugin.cjs"] + glob(["tests/**"], exclude = ["tests/**/BUILD*"]))
+js_test(name = "unit_tests", srcs = _sources + ["app.plugin.cjs", "preview.plugin.cjs"] + glob(["tests/**"], exclude = ["tests/**/BUILD*"]))
 
 exports_files(["pnpm-lock.yaml"])
 

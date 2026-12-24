@@ -48,6 +48,19 @@ export type {
   SuperwallPurchaseResultLike,
   SuperwallRestorationResultLike,
 } from './adapters/purchase-controllers';
-export { NuxieProvider, useNuxie, useNuxieStatus, useFeatures, useFeature, useNuxieFeatureChange, useNuxieAppAction, useNuxieWebClaim, useNuxieWebClaimFailed } from './react-context';
+export {
+  NuxieProvider,
+  useNuxie,
+  useNuxieStatus,
+  useFeatures,
+  useFeature,
+  usePreviewSession,
+  useNuxieFeatureChange,
+  useNuxieAppAction,
+  useNuxieWebClaim,
+  useNuxieWebClaimFailed,
+  useNuxiePreviewSession,
+} from './react-context';
 export type { NuxieProviderProps } from './react-context';
+export type { NuxieLinkingAdapter, NuxieLinkingSubscription } from './linking';
 export type * from './types';
