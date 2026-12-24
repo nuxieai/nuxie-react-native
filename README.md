@@ -36,7 +36,7 @@ The initial host matrix is **React Native 0.87.1** and **Expo 57 / React Native 
 ### Expo
 
 ```sh
-npx expo install @nuxie/react-native@^0.14.0 expo-dev-client
+npx expo install @nuxie/react-native@^0.15.0 expo-dev-client
 npx expo run:ios
 npx expo run:android
 ```
@@ -65,12 +65,12 @@ Public API keys always belong in JavaScript (`NuxieProvider` or `nuxie.configure
 ### Bare React Native
 
 ```sh
-npm install @nuxie/react-native@^0.14.0
+npm install @nuxie/react-native@^0.15.0
 cd ios
 bundle exec pod install
 ```
 
-Rebuild the native app. CocoaPods connects the wrapper to the pinned Nuxie Swift Package; Android uses the vendored pinned artifact when staged and falls back seamlessly to Maven Central (`ai.nuxie:nuxie-android:0.14.0`, or force Maven Central with `NUXIE_ANDROID_USE_MAVEN_CENTRAL=1`).
+Rebuild the native app. CocoaPods connects the wrapper to the pinned Nuxie Swift Package; Android uses the vendored pinned artifact when staged and falls back seamlessly to Maven Central (`ai.nuxie:nuxie-android:0.15.0`, or force Maven Central with `NUXIE_ANDROID_USE_MAVEN_CENTRAL=1`).
 
 ## Connect once
 

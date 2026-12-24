@@ -38,7 +38,7 @@ export function fixture() {
   const module: Spec = {
     configure: async input => {
       record('configure', input); session = JSON.parse(input).session;
-      return JSON.stringify({ contract: 4, session, nativeVersion: '0.14.0', snapshot: empty, previewState: inactivePreview });
+      return JSON.stringify({ contract: 4, session, nativeVersion: '0.15.0', snapshot: empty, previewState: inactivePreview });
     },
     shutdown: async (...args) => record('shutdown', ...args),
     identify: async (...args) => record('identify', ...args),

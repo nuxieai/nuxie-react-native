@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.0]
+
+- Updated `NATIVE-PINS.json` to `0.15.0` (bridge contract `4`) pinned to `nuxie-ios` `e66aa593a13edb5033c68f7c0112d588ac16ce79` (`0.15.0`) and `nuxie-android` `e8edf8b787b6bdf921ddc78054feffdd58da9a65` (`0.15.0`), keeping embedded `nux` `0.17.0` (`nux-apple-v0.17.0` / `nux-android-v0.17.0`, ABI v5, `PRMP` v36), and synced package metadata, `WRAPPER_VERSION`, SwiftPM `Package.resolved`, `examples/bare/ios/Podfile.lock`, `README.md`, and native batch provenance fixtures.
+- Added Host-App QR preview bridge support (`canHandlePreviewUrl`, `startPreviewSession`, `resetPreviewSession`, `exitPreviewSession`, `usePreviewSession`, `useNuxiePreviewSession`), automatic React Native `Linking` handling in `NuxieProvider`, and the `withNuxiePreview` (`@nuxie/react-native/preview-plugin`) Expo config plugin.
+- Hardened preview transition handling across iOS and Android: fenced feature snapshots and identity/configure operations across preview transitions, suppressed ended preview snapshots, tracked per-URL deep-link deduplication, restored Production features on preview exit (including offline iOS Production snapshot preservation across preview-entry reset), and reconciled initial/promise-first identity and claim generation.
+- Inherited native `0.15.0` iOS and Android changes, including retiring `NuxieRuntimeMode.staging` / `pk_draft` staging namespace handling and Android API 23–25 dialog navigation bar scrim fixes.
+
 ## [0.14.0]
 
 - Updated `NATIVE-PINS.json` to `0.14.0` pinned to `nuxie-ios` `12540acde66275422ecb6579f76e158bf3fa1143` (`0.14.0`) and `nuxie-android` `820f6f6f3c6879dcaff7d1753b6d79324a79ec87` (`0.14.0`), and synced package metadata, `WRAPPER_VERSION`, SwiftPM `Package.resolved`, `examples/bare/ios/Podfile.lock`, `README.md`, and native batch provenance fixtures.
