@@ -307,5 +307,11 @@ test('NuxieProvider preserves cold-start preview QR link even if an unrelated wa
     'myapp://auth/callback?code=123',
   ]);
   expect(client.getPreviewSessionState().status).toBe('active');
+
+  // Duplicate warm delivery of the preview URL immediately after draining multiple pending URLs is still deduped.
+  await act(async () => {
+    linking.emitUrl('https://acme.nuxie.app/nuxie-preview/plat_1#token=bs_keep_me');
+  });
+  expect(native.calls.filter(c => c.method === 'handleDeepLink')).toHaveLength(2);
   await act(async () => tree.unmount());
 });

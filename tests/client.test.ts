@@ -697,5 +697,116 @@ describe('Host-App Preview Session APIs', () => {
       expect(current.session.pushSeq).toBe(4);
       expect(current.session.lastPushedExperienceId).toBe('exp_live_push');
     }
+
+    // In-flight reset from production must not reinstate minClaimGeneration after entering preview.
+    native.emit('previewSessionState', { status: 'inactive', isIdentified: true, distinctId: 'prod_user' });
+    native.snapshot({ state: 'ready', identityGeneration: '4', revision: '1', all: {} });
+    const resetGate = deferred<void>();
+    native.module.reset = () => resetGate.promise;
+    const inflightReset = client.reset();
+    native.emit('previewSessionState', { status: 'active', session: samplePreviewSession({ sessionId: 'ps_new' }), isIdentified: false, distinctId: 'anon_preview' });
+    native.snapshot({ state: 'ready', identityGeneration: '1', revision: '1', all: {} });
+    resetGate.resolve(undefined);
+    await inflightReset;
+    const previewClaims: unknown[] = [];
+    client.onWebClaimRedeemed(v => previewClaims.push(v));
+    native.emit('webClaimRedeemed', {
+      status: 'redeemed',
+      outcome: 'same_person',
+      kind: 'web_claim',
+      isWebSessionReturn: false,
+      personId: 'person_preview',
+      verifiedEmail: null,
+      stripeCustomerId: null,
+      entitlements: {},
+      features: {},
+      customerProperties: {},
+      webContext: null,
+      authoredExperienceId: null,
+      returnRoute: null,
+      returnParams: null,
+      returnMode: null,
+      persistedState: null,
+      sessionId: null,
+      cancelled: false,
+      identityGeneration: '1',
+    });
+    expect(previewClaims).toHaveLength(1);
+
+    // Promise-first exit followed by authoritative native identity hint reconciles knownIdentifiedId.
+    await client.exitPreviewSession();
+    native.emit('previewSessionState', { status: 'inactive', isIdentified: true, distinctId: 'existing_prod_user' });
+    native.snapshot({ state: 'ready', identityGeneration: '2', revision: '1', all: {} });
+    const switchClaims: unknown[] = [];
+    client.onWebClaimRedeemed(v => switchClaims.push(v));
+    await client.identify('other_prod_user');
+    // Stale generation 2 claim must be fenced until generation 3 arrives.
+    native.emit('webClaimRedeemed', {
+      status: 'redeemed',
+      outcome: 'same_person',
+      kind: 'web_claim',
+      isWebSessionReturn: false,
+      personId: 'person_old',
+      verifiedEmail: null,
+      stripeCustomerId: null,
+      entitlements: {},
+      features: {},
+      customerProperties: {},
+      webContext: null,
+      authoredExperienceId: null,
+      returnRoute: null,
+      returnParams: null,
+      returnMode: null,
+      persistedState: null,
+      sessionId: null,
+      cancelled: false,
+      identityGeneration: '2',
+    });
+    expect(switchClaims).toHaveLength(0);
+
+    // Ended preview suppresses any subsequent feature snapshots fail-closed.
+    native.emit('previewSessionState', {
+      status: 'ended',
+      session: samplePreviewSession(),
+      reason: 'revoked',
+      message: 'This preview session was revoked.',
+      isIdentified: false,
+      distinctId: 'anon',
+    });
+    native.snapshot({ state: 'ready', identityGeneration: '1', revision: '2', all: { a: aMeter } });
+    expect(client.getFeatures().state).toBe('unknown');
+    expect(client.getFeatures().all).toEqual({});
+  });
+
+  test('fences configure response snapshot and identity behind newer preview events during configure', async () => {
+    const { native, client } = harness();
+    native.module.configure = async input => {
+      const attached = JSON.parse(input).session as string;
+      native.emit('previewSessionState', {
+        status: 'active',
+        session: samplePreviewSession(),
+        isIdentified: false,
+        distinctId: 'anon_preview',
+      }, attached);
+      native.emit('features', {
+        state: 'ready',
+        identityGeneration: '1',
+        revision: '1',
+        all: { a: aMeter },
+      }, attached);
+      return JSON.stringify({
+        contract: 4,
+        session: attached,
+        nativeVersion: '0.14.0',
+        isIdentified: true,
+        distinctId: 'stale_prod_user',
+        snapshot: { state: 'ready', identityGeneration: '4', revision: '9', all: { premium: premiumMeter } },
+        previewState: { status: 'inactive' },
+      });
+    };
+    await client.configure(config);
+    expect(client.getPreviewSessionState().status).toBe('active');
+    expect(client.getFeatures().all).toEqual({ a: aMeter });
+    expect(client.getFeatures().identityGeneration).toBe('1');
   });
 });

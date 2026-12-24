@@ -216,23 +216,23 @@ public final class NuxieBridge: NSObject {
           if sdk.isSetup { sdk.setPurchaseDelegate(config.purchaseDelegate) }
           else { try sdk.setup(with: config) }
           Self.configurationKey = key
-          self.snapshotSubscription = sdk.features.$snapshot.sink { [weak self] value in
-            guard let self else { return }
-            self.send("features", self.snapshot(value))
-          }
           var lastPreviewRuntimeKey: String?
           self.previewSubscription = sdk.preview.$state.sink { [weak self] value in
             guard let self else { return }
+            let nextRuntimeKey = previewRuntimeTransitionKey(value)
+            if let previousKey = lastPreviewRuntimeKey, previousKey != nextRuntimeKey {
+              self.clearWebSessionCache()
+            }
+            lastPreviewRuntimeKey = nextRuntimeKey
             var payload = previewSessionStateDictionary(value)
             payload["isIdentified"] = sdk.isIdentified
             payload["distinctId"] = sdk.getDistinctId()
             self.send("previewSessionState", payload)
-            let nextRuntimeKey = previewRuntimeTransitionKey(value)
-            if let previousKey = lastPreviewRuntimeKey, previousKey != nextRuntimeKey {
-              self.clearWebSessionCache()
-              self.send("features", self.snapshot(sdk.features.snapshot))
-            }
-            lastPreviewRuntimeKey = nextRuntimeKey
+          }
+          self.snapshotSubscription = sdk.features.$snapshot.sink { [weak self] value in
+            guard let self else { return }
+            if case .ended = sdk.preview.state { return }
+            self.send("features", self.snapshot(value))
           }
           resolve(try encode(["contract": bridgeContract, "session": session, "nativeVersion": sdk.version,
             "isIdentified": sdk.isIdentified, "distinctId": sdk.getDistinctId(),

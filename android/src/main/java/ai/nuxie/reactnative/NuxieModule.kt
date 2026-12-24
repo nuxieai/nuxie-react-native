@@ -197,7 +197,6 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
       else Nuxie.setup(context.currentActivity ?: context, config)
       queuedIdentifiedId = if (Nuxie.isIdentified) Nuxie.distinctId.trim().takeIf { it.isNotEmpty() } else null
       configurationKey = key
-      snapshotJob = scope.launch { Nuxie.features.snapshot.collect { send("features", it.toWire()) } }
       previewJob = scope.launch {
         var lastPreviewRuntimeKey: String? = null
         Nuxie.previewSessionState.collect { state ->
@@ -207,6 +206,7 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
             identityTransitionEpoch += 1L
             queuedIdentifiedId = if (Nuxie.isIdentified) Nuxie.distinctId.trim().takeIf { it.isNotEmpty() } else null
           }
+          lastPreviewRuntimeKey = nextRuntimeKey
           send(
             "previewSessionState",
             state.toWire() + mapOf(
@@ -214,10 +214,12 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
               "distinctId" to Nuxie.distinctId,
             ),
           )
-          if (lastPreviewRuntimeKey != null && lastPreviewRuntimeKey != nextRuntimeKey) {
-            send("features", Nuxie.features.snapshot.value.toWire())
-          }
-          lastPreviewRuntimeKey = nextRuntimeKey
+        }
+      }
+      snapshotJob = scope.launch {
+        Nuxie.features.snapshot.collect { value ->
+          if (Nuxie.previewSessionState.value is PreviewSessionState.Ended) return@collect
+          send("features", value.toWire())
         }
       }
       JSONObject(mapOf("session" to attached, "contract" to BRIDGE_CONTRACT, "nativeVersion" to Nuxie.version,
