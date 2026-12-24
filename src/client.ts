@@ -33,6 +33,7 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
   let features = EMPTY;
   let previewState: PreviewSessionState = INACTIVE_PREVIEW;
   let previewEventSeenDuringConfigure = false;
+  let previewEventSeq = 0;
   let session: string | undefined;
   let configurationKey: string | undefined;
   let controller: PurchaseController | undefined;
@@ -64,8 +65,21 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
   }
   function subscribe<T>(listeners: Set<T>, listener: T): Unsubscribe { listeners.add(listener); return () => { listeners.delete(listener); }; }
   function setStatus(value: NuxieStatus) { status = Object.freeze(value); notify(statuses, undefined); }
-  function publishPreview(next: PreviewSessionState) {
-    if (samePreviewState(previewState, next)) return;
+  function publishPreview(
+    next: PreviewSessionState,
+    identityHint?: { isIdentified: boolean; distinctId: string | null },
+  ) {
+    const previous = previewState;
+    if (samePreviewState(previous, next)) return;
+    if (isPreviewRuntimeTransition(previous, next)) {
+      ++identityEpoch;
+      minClaimGeneration = null;
+      knownIdentifiedId = identityHint?.isIdentified && identityHint.distinctId
+        ? identityHint.distinctId.trim() || null
+        : null;
+      features = EMPTY;
+      notify(snapshots, undefined);
+    }
     previewState = next;
     notify(previewSubscribers, undefined);
     notify(previewListeners, next);
@@ -128,10 +142,19 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
       if (event.session !== expectedSession || session !== expectedSession) return;
       switch (event.name) {
         case 'features': publish(wire.snapshot(event.payload)); break;
-        case 'previewSessionState':
+        case 'previewSessionState': {
           previewEventSeenDuringConfigure = true;
-          publishPreview(wire.previewSessionState(event.payload));
+          ++previewEventSeq;
+          const rawPreview = wire.object(event.payload);
+          const identityHint = typeof rawPreview.isIdentified === 'boolean'
+            ? {
+                isIdentified: rawPreview.isIdentified,
+                distinctId: typeof rawPreview.distinctId === 'string' ? rawPreview.distinctId : null,
+              }
+            : undefined;
+          publishPreview(wire.previewSessionState(rawPreview), identityHint);
           break;
+        }
         case 'featureChange': notify(featureChanges, wire.featureChange(event.payload)); break;
         case 'appAction': notify(actions, wire.action(event.payload)); break;
         case 'webClaimRedeemed': {
@@ -186,6 +209,7 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
             session = `rn-${Date.now()}-${current}-${Math.random().toString(36).slice(2)}`;
             const attachedSession = session;
             previewEventSeenDuringConfigure = false;
+            previewEventSeq = 0;
             detach = binding.module.onEvent(raw => receive(raw, attachedSession)).remove;
             const { apiKeys, ...options } = normalized;
             const response = wire.parse(await binding.module.configure(wire.json({ ...options, contract: BRIDGE_CONTRACT, session,
@@ -195,10 +219,15 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
             minClaimGeneration = null;
             knownIdentifiedId = response.isIdentified === true && typeof response.distinctId === 'string' ? response.distinctId.trim() : null;
             lastError = null;
-            publish(wire.snapshot(response.snapshot));
             if (!previewEventSeenDuringConfigure) {
-              publishPreview(response.previewState === undefined ? INACTIVE_PREVIEW : wire.previewSessionState(response.previewState));
+              const initialPreview = response.previewState === undefined ? INACTIVE_PREVIEW : wire.previewSessionState(response.previewState);
+              if (!samePreviewState(previewState, initialPreview)) {
+                previewState = initialPreview;
+                notify(previewSubscribers, undefined);
+                notify(previewListeners, initialPreview);
+              }
             }
+            publish(wire.snapshot(response.snapshot));
             setStatus({ state: 'configured', versions: Object.freeze({ wrapper: WRAPPER_VERSION, native: wire.string(response.nativeVersion), contract: BRIDGE_CONTRACT }) });
           } catch (error) {
             detach?.(); detach = undefined;
@@ -301,6 +330,7 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
       wire.text(url, 'url');
       const payload = wire.webClaimLinkOptions(options);
       const context = requireSession();
+      const startPreviewSeq = previewEventSeq;
       try {
         const raw = await context.module.handleDeepLink(context.session, url, payload);
         if (context.epoch !== epoch || context.session !== session) {
@@ -311,7 +341,7 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
         if (result?.kind === 'webClaim' && context.identityEpoch !== identityEpoch) {
           throw new NuxieError('staleOperation', 'The SDK session or customer changed while this operation was pending');
         }
-        if (result?.kind === 'preview') {
+        if (result?.kind === 'preview' && previewEventSeq === startPreviewSeq) {
           publishPreview(wire.frozen({ status: 'active', session: result.session }));
         }
         return result;
@@ -329,6 +359,7 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
     async handleIntent(options) {
       const payload = wire.webClaimLinkOptions(options);
       const context = requireSession();
+      const startPreviewSeq = previewEventSeq;
       try {
         const raw = await context.module.handleIntent(context.session, payload);
         if (context.epoch !== epoch || context.session !== session) {
@@ -339,7 +370,7 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
         if (result?.kind === 'webClaim' && context.identityEpoch !== identityEpoch) {
           throw new NuxieError('staleOperation', 'The SDK session or customer changed while this operation was pending');
         }
-        if (result?.kind === 'preview') {
+        if (result?.kind === 'preview' && previewEventSeq === startPreviewSeq) {
           publishPreview(wire.frozen({ status: 'active', session: result.session }));
         }
         return result;
@@ -360,25 +391,34 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
     async startPreviewSession(token, options) {
       wire.text(token, 'token');
       const payload = wire.startPreviewSessionOptions(options);
+      const startPreviewSeq = previewEventSeq;
       const nextSession = await invoke(async c =>
         wire.previewSession(wire.parse(await c.module.startPreviewSession(c.session, token, payload))),
       );
-      publishPreview(wire.frozen({ status: 'active', session: nextSession }));
+      if (previewEventSeq === startPreviewSeq) {
+        publishPreview(wire.frozen({ status: 'active', session: nextSession }));
+      }
       return nextSession;
     },
     async resetPreviewSession(resetClock = true) {
       if (typeof resetClock !== 'boolean') {
         throw new NuxieError('invalidArgument', 'resetClock must be a boolean');
       }
+      const startPreviewSeq = previewEventSeq;
       const nextSession = await invoke(async c =>
         wire.previewSession(wire.parse(await c.module.resetPreviewSession(c.session, wire.json({ resetClock })))),
       );
-      publishPreview(wire.frozen({ status: 'active', session: nextSession }));
+      if (previewEventSeq === startPreviewSeq) {
+        publishPreview(wire.frozen({ status: 'active', session: nextSession }));
+      }
       return nextSession;
     },
     async exitPreviewSession() {
+      const startPreviewSeq = previewEventSeq;
       await invoke(c => c.module.exitPreviewSession(c.session));
-      publishPreview(INACTIVE_PREVIEW);
+      if (previewEventSeq === startPreviewSeq) {
+        publishPreview(INACTIVE_PREVIEW);
+      }
     },
     async redeemWebClaimUrl(url, options) {
       wire.text(url, 'url');
@@ -503,10 +543,16 @@ export function createClient(load: () => Promise<NativeBinding>): NuxieClient {
         try {
           if (setup) { try { await setup; } catch { /* Failed setup has no active attachment. */ } }
           if (binding && session) await binding.module.shutdown(session);
-          ++epoch; ++identityEpoch;
+          ++epoch; ++identityEpoch; previewEventSeq = 0;
           knownIdentifiedId = null; pendingTransitions.length = 0; minClaimGeneration = null; lastError = null;
           detach?.(); detach = undefined; session = undefined; controller = undefined; configurationKey = undefined;
-          commerceRequests.clear(); features = EMPTY; notify(snapshots, undefined); publishPreview(INACTIVE_PREVIEW); setStatus(UNCONFIGURED);
+          commerceRequests.clear(); features = EMPTY; notify(snapshots, undefined);
+          if (!samePreviewState(previewState, INACTIVE_PREVIEW)) {
+            previewState = INACTIVE_PREVIEW;
+            notify(previewSubscribers, undefined);
+            notify(previewListeners, INACTIVE_PREVIEW);
+          }
+          setStatus(UNCONFIGURED);
         } catch (error) { throw asError(error); }
         finally { stopping = undefined; }
       })();
@@ -538,6 +584,13 @@ function samePreviewSession(a: PreviewSession | null, b: PreviewSession | null):
     a.pushSeq === b.pushSeq &&
     a.deviceName === b.deviceName &&
     a.namespace === b.namespace;
+}
+function isPreviewRuntimeTransition(a: PreviewSessionState, b: PreviewSessionState): boolean {
+  if (a.status !== b.status) return true;
+  if (a.status === 'active' && b.status === 'active') {
+    return a.session.sessionId !== b.session.sessionId || a.session.stateGeneration !== b.session.stateGeneration;
+  }
+  return false;
 }
 function samePreviewState(a: PreviewSessionState, b: PreviewSessionState): boolean {
   if (a === b) return true;

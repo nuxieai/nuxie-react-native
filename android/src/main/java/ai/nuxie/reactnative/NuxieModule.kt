@@ -198,7 +198,28 @@ class NuxieModule(private val context: ReactApplicationContext) : NativeNuxieSpe
       queuedIdentifiedId = if (Nuxie.isIdentified) Nuxie.distinctId.trim().takeIf { it.isNotEmpty() } else null
       configurationKey = key
       snapshotJob = scope.launch { Nuxie.features.snapshot.collect { send("features", it.toWire()) } }
-      previewJob = scope.launch { Nuxie.previewSessionState.collect { send("previewSessionState", it.toWire()) } }
+      previewJob = scope.launch {
+        var lastPreviewRuntimeKey: String? = null
+        Nuxie.previewSessionState.collect { state ->
+          val nextRuntimeKey = state.runtimeTransitionKey()
+          if (lastPreviewRuntimeKey != null && lastPreviewRuntimeKey != nextRuntimeKey) {
+            cachedWebSessions.clear()
+            identityTransitionEpoch += 1L
+            queuedIdentifiedId = if (Nuxie.isIdentified) Nuxie.distinctId.trim().takeIf { it.isNotEmpty() } else null
+          }
+          send(
+            "previewSessionState",
+            state.toWire() + mapOf(
+              "isIdentified" to Nuxie.isIdentified,
+              "distinctId" to Nuxie.distinctId,
+            ),
+          )
+          if (lastPreviewRuntimeKey != null && lastPreviewRuntimeKey != nextRuntimeKey) {
+            send("features", Nuxie.features.snapshot.value.toWire())
+          }
+          lastPreviewRuntimeKey = nextRuntimeKey
+        }
+      }
       JSONObject(mapOf("session" to attached, "contract" to BRIDGE_CONTRACT, "nativeVersion" to Nuxie.version,
         "isIdentified" to Nuxie.isIdentified, "distinctId" to Nuxie.distinctId,
         "snapshot" to Nuxie.features.snapshot.value.toWire(),
@@ -531,6 +552,11 @@ private fun PreviewSession.toWire(): Map<String, Any?> = mapOf(
   "deviceName" to deviceName,
   "namespace" to namespace,
 )
+private fun PreviewSessionState.runtimeTransitionKey(): String = when (this) {
+  is PreviewSessionState.Inactive -> "inactive"
+  is PreviewSessionState.Active -> "active:${session.sessionId}:${session.stateGeneration}"
+  is PreviewSessionState.Ended -> "ended:${rawReason?.takeIf { it.isNotBlank() } ?: reason.wireValue}"
+}
 private fun PreviewSessionState.toWire(): Map<String, Any?> = when (this) {
   is PreviewSessionState.Inactive -> mapOf("status" to "inactive")
   is PreviewSessionState.Active -> mapOf(

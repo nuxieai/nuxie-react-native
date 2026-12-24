@@ -267,3 +267,45 @@ test('NuxieProvider respects autoHandleDeepLinks={false} and reports deep link e
   expect(errors[0]?.message).toBe('preview override disabled');
   await act(async () => tree.unmount());
 });
+
+test('NuxieProvider preserves cold-start preview QR link even if an unrelated warm URL arrives before configure finishes', async () => {
+  const native = fixture();
+  const configureGate = deferred<string>();
+  const originalConfigure = native.module.configure;
+  native.module.configure = async input => {
+    const response = await originalConfigure(input);
+    await configureGate.promise;
+    return response;
+  };
+  const client = createClient(async () => ({ module: native.module, platform: 'ios' }));
+  const linking = createLinkingFixture('https://acme.nuxie.app/nuxie-preview/plat_1#token=bs_keep_me');
+
+  let tree!: ReactTestRenderer;
+  await act(async () => {
+    tree = create(
+      <NuxieProvider client={client} configuration={config} linking={linking.adapter}>
+        <></>
+      </NuxieProvider>,
+    );
+  });
+
+  // Unrelated navigation/auth URL arrives before configure() finishes.
+  await act(async () => {
+    linking.emitUrl('myapp://auth/callback?code=123');
+  });
+
+  await act(async () => {
+    configureGate.resolve('ok');
+    await Promise.resolve();
+  });
+
+  const handledUrls = native.calls
+    .filter(c => c.method === 'handleDeepLink')
+    .map(c => c.args[1]);
+  expect(handledUrls).toEqual([
+    'https://acme.nuxie.app/nuxie-preview/plat_1#token=bs_keep_me',
+    'myapp://auth/callback?code=123',
+  ]);
+  expect(client.getPreviewSessionState().status).toBe('active');
+  await act(async () => tree.unmount());
+});

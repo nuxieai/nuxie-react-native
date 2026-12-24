@@ -629,4 +629,73 @@ describe('Host-App Preview Session APIs', () => {
     await client.configure(config);
     expect(client.getPreviewSessionState().status).toBe('active');
   });
+
+  test('rebases feature ordering and customer identity across preview runtime transitions and preserves newer native preview events', async () => {
+    const { native, client } = harness();
+    await client.configure(config);
+    native.snapshot({ state: 'ready', identityGeneration: '3', revision: '5', all: { premium: premiumMeter } });
+    expect(client.getFeatures().all.premium).toEqual(premiumMeter);
+
+    // Entering preview clears production features and lets lower identityGeneration snapshots apply.
+    native.emit('previewSessionState', {
+      status: 'active',
+      session: samplePreviewSession(),
+      isIdentified: false,
+      distinctId: 'anon_preview',
+    });
+    expect(client.getFeatures().state).toBe('unknown');
+    expect(client.getFeatures().all).toEqual({});
+    native.snapshot({ state: 'ready', identityGeneration: '1', revision: '1', all: { a: aMeter } });
+    expect(client.getFeatures().all.a).toEqual(aMeter);
+
+    // Identifying in preview and exiting back to an anonymous production runtime resets knownIdentifiedId
+    // so a subsequent production first sign-in does not falsely fence web-claim callbacks.
+    await client.identify('qa_user');
+    native.emit('previewSessionState', {
+      status: 'inactive',
+      isIdentified: false,
+      distinctId: 'anon_prod',
+    });
+    expect(client.getFeatures().state).toBe('unknown');
+    native.snapshot({ state: 'ready', identityGeneration: '2', revision: '1', all: {} });
+    const claims: unknown[] = [];
+    client.onWebClaimRedeemed(v => claims.push(v));
+    await client.identify('prod_user');
+    native.emit('webClaimRedeemed', {
+      status: 'redeemed',
+      outcome: 'same_person',
+      kind: 'web_claim',
+      isWebSessionReturn: false,
+      personId: 'person_prod',
+      verifiedEmail: null,
+      stripeCustomerId: null,
+      entitlements: {},
+      features: {},
+      customerProperties: {},
+      webContext: null,
+      authoredExperienceId: null,
+      returnRoute: null,
+      returnParams: null,
+      returnMode: null,
+      persistedState: null,
+      sessionId: null,
+      cancelled: false,
+      identityGeneration: '2',
+    });
+    expect(claims).toHaveLength(1);
+
+    // Command replies must not clobber a newer native preview event emitted while in flight.
+    const newerSession = samplePreviewSession({ pushSeq: 4, lastPushedExperienceId: 'exp_live_push' });
+    native.module.resetPreviewSession = async () => {
+      native.emit('previewSessionState', { status: 'active', session: newerSession, isIdentified: false, distinctId: 'anon' });
+      return JSON.stringify(samplePreviewSession({ stateGeneration: 2, pushSeq: 0, lastPushedExperienceId: null }));
+    };
+    await client.resetPreviewSession(true);
+    const current = client.getPreviewSessionState();
+    expect(current.status).toBe('active');
+    if (current.status === 'active') {
+      expect(current.session.pushSeq).toBe(4);
+      expect(current.session.lastPushedExperienceId).toBe('exp_live_push');
+    }
+  });
 });

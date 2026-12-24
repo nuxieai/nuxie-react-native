@@ -50,6 +50,7 @@ assert.equal(plugin.withNuxiePreview, previewPlugin);
 const previewConfigured = previewPlugin(config, {
   scheme: 'nuxieapp',
   previewSubdomain: 'acme',
+  androidPlatformId: 'plat_android_1',
 });
 assert.equal(previewConfigured.scheme, 'nuxieapp');
 assert.deepEqual(previewConfigured.ios.associatedDomains, ['applinks:acme.nuxie.app']);

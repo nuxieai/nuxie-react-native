@@ -410,10 +410,8 @@ function withNuxiePreview(config, options = {}) {
     });
   }
 
-  if (previewHost !== undefined) {
-    const pathSpec = androidPlatformId !== undefined
-      ? { path: `/nuxie-preview/${androidPlatformId}` }
-      : { pathPrefix: '/nuxie-preview/' };
+  if (previewHost !== undefined && androidPlatformId !== undefined) {
+    const pathSpec = { path: `/nuxie-preview/${androidPlatformId}` };
     if (!hasPreviewAppLinkFilter(mergedFilters, previewHost, pathSpec)) {
       mergedFilters.push({
         action: 'VIEW',
@@ -424,7 +422,7 @@ function withNuxiePreview(config, options = {}) {
     }
   }
 
-  if (scheme !== undefined || previewHost !== undefined) {
+  if (scheme !== undefined || (previewHost !== undefined && androidPlatformId !== undefined)) {
     next.android = {
       ...existingAndroid,
       intentFilters: mergedFilters,
