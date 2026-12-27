@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0]
+
+- Updated `NATIVE-PINS.json` to `0.16.0` (bridge contract `4`) pinned to `nuxie-ios` `2f59535ac2a631735a2bf490333f3da97afb5c7b` (`0.16.0`) and `nuxie-android` `69c6ac7827a9de7d72d0bd338c002b9dc53fd981` (`0.16.0`), upgrading the embedded `nux` runtime to `0.18.0` (`nux-apple-v0.18.0` / `nux-android-v0.18.0`, source `f8ddd659a0dbf21eb2e18356ce8a972ceed98eec`), and synced package metadata, `WRAPPER_VERSION`, SwiftPM `Package.resolved`, `examples/bare/ios/Podfile.lock`, `README.md`, and native batch provenance fixtures.
+- **Breaking standalone bundle format change (`PRMP` v36 → v37, wire v7):** Native standalone `.nux` runtimes now enforce a strict `PRMP` v37 / wire v7 floor to match `nux` `0.18.0`. Standalone `.nux` bundles built for `0.15.x` (`planFormat: 36`) or earlier pre-v37 plans are rejected and must be rebuilt with a PRMP v37-compatible `nux` compiler (`0.18.0+`), re-signed when signed, and bumped in `version` when anti-rollback protection is enabled.
+- Inherited native `0.15.1` and `0.16.0` iOS and Android changes, including preview `Show` live-swap timing and modal teardown fixes from `0.15.1`, SDK custom data (`sdk_public_read`, `GET /v1/custom-data`) and in-memory signed customer identity proof runtime support (`X-Nuxie-Identity-Proof`), plus iOS Scene3d/Luau audio routing and component artboard materialization & transition improvements.
+- Improved CI and release native bundle caching: reuses validated native SDK bundles across protected CI and release jobs on the same agent while preserving explicit overrides and clean source pins, validates precise variants before reusing prepared directories, and recognizes the Android producer lock in populated Maven outputs.
+
 ## [0.15.0]
 
 - Updated `NATIVE-PINS.json` to `0.15.0` (bridge contract `4`) pinned to `nuxie-ios` `e66aa593a13edb5033c68f7c0112d588ac16ce79` (`0.15.0`) and `nuxie-android` `e8edf8b787b6bdf921ddc78054feffdd58da9a65` (`0.15.0`), keeping embedded `nux` `0.17.0` (`nux-apple-v0.17.0` / `nux-android-v0.17.0`, ABI v5, `PRMP` v36), and synced package metadata, `WRAPPER_VERSION`, SwiftPM `Package.resolved`, `examples/bare/ios/Podfile.lock`, `README.md`, and native batch provenance fixtures.
