@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.17.0]
+
+- Updated `NATIVE-PINS.json` to `0.17.0` (bridge contract `4`) pinned to `nuxie-ios` `a1f1b651e87fc5359ae095d2613b06e14ead2bc4` (`0.17.0`) and `nuxie-android` `691dc594c63e2cdbc14d55647574a49a57aea374` (`0.17.0`), upgrading the embedded `nux` runtime to `0.19.0` (`nux-apple-v0.19.0` / `nux-android-v0.19.0`, source `ff814b3301eff225168321ec459d9e501bcb3a19`), and synced package metadata, `WRAPPER_VERSION`, SwiftPM `Package.resolved`, `examples/bare/ios/Podfile.lock`, `README.md`, and native batch provenance fixtures.
+- **Breaking standalone bundle & wire format change (`PRMP` v37 → v44, wire v7 → v8):** Native standalone `.nux` runtimes now enforce a strict `PRMP` v44 / wire v8 floor to match `nux` `0.19.0` (adding named slots & `has_slot`, `match` variant destructuring, declarative resource `retry`, `append` list mutations, anchored overlays & declarative focus). Standalone `.nux` bundles built for `0.16.x` (`planFormat: 37`) or earlier pre-v44 plans are rejected fail-closed and must be rebuilt with a PRMP v44-compatible `nux` compiler (`0.19.0+`), re-signed when signed, and bumped in `version` when anti-rollback protection is enabled.
+- Inherited native `0.17.0` iOS and Android changes, including Wave 6B anchored overlay hit-test yielding and declarative focus/blur plumbing, native presentation settlement (`nux_machine_presentation_settled`), iOS store ownership recovery (`transactionRecoverySources` override consultation in `NuxieStoreService.owned`), and Android custom-data SQLite resilience and atomic `410`/`421` fencing fixes.
+
 ## [0.16.0]
 
 - Updated `NATIVE-PINS.json` to `0.16.0` (bridge contract `4`) pinned to `nuxie-ios` `2f59535ac2a631735a2bf490333f3da97afb5c7b` (`0.16.0`) and `nuxie-android` `69c6ac7827a9de7d72d0bd338c002b9dc53fd981` (`0.16.0`), upgrading the embedded `nux` runtime to `0.18.0` (`nux-apple-v0.18.0` / `nux-android-v0.18.0`, source `f8ddd659a0dbf21eb2e18356ce8a972ceed98eec`), and synced package metadata, `WRAPPER_VERSION`, SwiftPM `Package.resolved`, `examples/bare/ios/Podfile.lock`, `README.md`, and native batch provenance fixtures.
